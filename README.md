@@ -75,7 +75,7 @@ python scripts/compose_report.py \
   --report-output output/salary.html
 ```
 
-命令同时生成 `output/salary.json`、`output/salary.html` 和 `output/salary.md`；生成含图表的 HTML 需要 Node.js（推荐当前 LTS，无需 npm 包），Markdown 输出不需要 Node。报告会明确标记为虚构样例；它只验证本地编排与渲染，不证明企业的真实招聘数据。
+命令同时生成 `output/salary.json`、`output/salary.html`、`output/salary.md`，并同步产出 **5-Sheet《用工成本测算与薪酬结构_<主体>.xlsx》** 与 **离线交互驾驶舱《用工成本与商业态势驾驶舱_<主体>.html》**（如需跳过业务扩展交付件，可传 `--no-deliverables`）。生成含图表的 HTML 需要 Node.js（推荐当前 LTS，无需 npm 包），Markdown 输出不需要 Node。报告会明确标记为虚构样例；它只验证本地编排与渲染，不证明企业的真实招聘数据。
 
 ## 问题驱动的报告
 

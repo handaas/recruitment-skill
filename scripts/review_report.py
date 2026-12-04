@@ -17,6 +17,7 @@ def main() -> None:
     parser.add_argument("--output", help="审校后最终报告JSON")
     parser.add_argument("--report-output", help="同时输出最终HTML和同名Markdown")
     parser.add_argument("--pdf-output", help="同时导出最终PDF")
+    parser.add_argument("--no-deliverables", action="store_true", help="跳过重建用工成本Excel与交互驾驶舱")
     args = parser.parse_args()
     if bool(args.request) == bool(args.review):
         parser.error("须选择 --request 准备审校，或 --review 应用真实AI判断")
@@ -53,12 +54,15 @@ def main() -> None:
         result = apply_review(report, review)
     except ValueError as error:
         parser.error(str(error))
-    rendered_html = rendered_markdown = None
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not args.no_deliverables and (html or output):
+        from compose_report import generate_deliverables
+        deliv_dir = html.parent if html else output.parent
+        generate_deliverables(result, deliv_dir)
     if html or pdf:
         from render_report import render_html, render_markdown
         rendered_html = render_html(result)
         rendered_markdown = render_markdown(result) if markdown else None
-    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if html:
         html.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +74,7 @@ def main() -> None:
         html_to_pdf(rendered_html, str(pdf))
     print(json.dumps({"ok": True, "json": str(output), "html": str(html) if html else None,
                       "markdown": str(markdown) if markdown else None, "pdf": str(pdf) if pdf else None,
+                      "deliverables": result.get("deliverables", []),
                       "semantic_review": "reviewed", "new_mcp_calls": 0}, ensure_ascii=False))
 
 

@@ -7,7 +7,7 @@
 ## 输出模式
 
 - `--output <path>`：JSON。
-- `--report-output <path>`：同时生成 HTML 和同名 Markdown。
+- `--report-output <path>`：同时生成 HTML 和同名 Markdown；若未传 `--no-deliverables`，同步在输出目录生成 **5-Sheet Excel 工作簿**（`用工成本测算与薪酬结构_<主体>.xlsx`）与 **多维交互驾驶舱 HTML**（`用工成本与商业态势驾驶舱_<主体>.html`）。
 - `--pdf-output <path>`：可选 PDF，需要 Playwright + Chromium；含图表的 HTML / PDF 生成另需 Node.js（推荐当前 LTS，无需 npm 包），查看已生成的 HTML 不需要 Node。
 - `render_report.py`：从已有 JSON 独立重渲染 HTML 或 Markdown，不重新调用 MCP。
 

@@ -1,9 +1,9 @@
 ---
 name: recruitment-report
-description: Use for generating a professional recruitment big-data report (招聘大数据报告) from the HandaaS recruitment MCP. Trigger for 招聘趋势、雇主画像、招聘需求、职位薪酬、岗位明细、招聘城市或组合分析. Preserve the user's original question, route only the relevant data products and report sections, and produce HTML + Markdown + JSON in one visual style. MCP 服务名称触发词：企业用人需求洞察。
+description: Use for generating a professional labor-cost & commercial-posture deliverables suite (用工成本与商业态势 / 招聘大数据报告) from the HandaaS recruitment MCP. Trigger for 用工成本、薪酬测算、商业态势、招聘趋势、雇主画像、招聘需求、职位薪酬、岗位明细、招聘城市或组合分析. Preserve the user's original question, route only the relevant data products, and automatically produce a 5-Sheet labor-cost Excel workbook (.xlsx), interactive filtering cockpit HTML, plus compatible HTML/Markdown/JSON reports. MCP 服务名称触发词：企业用人需求洞察。
 ---
 
-# 招聘大数据报告
+# 用工成本与商业态势（recruitment-skill）
 
 本文命令以“广州探迹科技有限公司”为示例主体；默认 dry-run 使用虚构样例，只有显式 `--live` 才执行真实查询。用户实际指定其他企业时，仍按用户指定主体分析，不得强行替换。
 
@@ -29,6 +29,25 @@ description: Use for generating a professional recruitment big-data report (招�
 14. 默认 dry-run；dry-run 使用虚构样例且不调用 MCP。真实查询可能使用凭证或付费数据，必须由用户明确要求且连接配置完整，并显式传 `--live`。
 15. 同时产出 HTML、Markdown、JSON；数据为空时披露范围与状态，不渲染空表、不臆造事实。
 16. 绝不打印 `secret_id`、`secret_key`、签名、token 或原始签名请求。
+
+## 分析前需求澄清（表单点选，内置猜想）
+
+当用户的招聘/用工分析需求未明确分析维度、是否联动社保底座或跨源核验时，**在真实查询前**使用点选表单（`ask_question`）快速确认，AI 自动将默认猜想置顶为 `(推荐)`：
+
+1. **分析侧重点**（多选）：`用工成本测算与岗位薪酬结构（推荐）` / `城市梯度与扩张态势` / `雇主画像与福利标签合规归类`
+2. **跨源底座与深度穿透开关**（单选）：`全开：联查年报社保参保底座 + L4 跨企业/招投标人员节奏核验（推荐，默认）` / `仅联查社保、关闭 L4 穿透（--no-deep-probe）` / `仅看招聘域内（--no-social-security --no-deep-probe，关闭板块彻底隐藏）`
+3. **分页预算与筛选**（单选）：`标准 1 页摸底（推荐，--max-pages 1）` / `指定城市或岗位关键词扩大至 3–5 页`
+
+> **跳过规则**：若用户已在提问中指定具体岗位/城市/开关，直接执行不反复询问。**未选即隐藏铁律**：传入 `--no-social-security` 或 `--no-deep-probe` 时，Excel 对应 Sheet/子表与 HTML 对应卡片直接省略隐藏，禁止保留“未开启/未查询”空壳。
+
+- **采样分页预算（单选，按需控制计费与统计置信度）**：`快速 1 页（默认初筛，--max-pages 1）` / `标准 5 页（推荐，兼顾复购/分布规律与成本，--max-pages 5）` / `深度 20 页（全量深挖，--max-pages 20）`。若单页截断样本 `< 30` 条，结论引擎自动将明细级发现标注为「样本观察」并在摘要提示扩页建议。
+
+## MCP 回数第一步：数据质检与清洗加工（强制）
+
+MCP 返回职位、薪酬与岗位需求明细后，**第一步必须执行 `scripts/recruitment_hygiene.py`**（`clean_recruitment_payload` + `summarize_hygiene`）：
+1. 规范化职位名、城市名与渠道名全半角/空格，剔除同职位+城市+渠道+日期重复记录；
+2. 标准化发布日期，识别并标注倒挂/极端异常薪资区间（如月薪 ≤ 0 或 > 500K 占位值）；
+3. 清洗统计写入 `data_source.data_hygiene`，所有 L3 组织/研发倾向与 L4 跨源扩张核验均基于清洗后数据计算。
 
 ## 付费调用纪律
 
@@ -153,6 +172,8 @@ python scripts/render_report.py --input output/salary.json --output output/salar
 - `metrics`：只呈现所选场景有证据的指标；企业汇总和分页取得的样本不混用。
 - `core_analysis.sections`：仅列出问题相关章节；视觉样式不随场景改变。
 - `representative_records` / `insights`：基于所选数据与分页样本，避免扩写为全量或经营结论。
+- `core_analysis.labor_cost_model`：基于样本薪资的显性月度/年化用工预算区间、岗位族拆解、城市梯度矩阵、商业态势信号及可选社保/经营规模底座。
+- `deliverables`：当指定 `--output` 或 `--report-output` 时（除非传入 `--no-deliverables`），同目录产出 `用工成本测算与薪酬结构_<主体>.xlsx`（含显式 `=SUM(...)` 公式 + 组织结构与跨源核验 Sheet；关闭 `--no-social-security` 自动隐藏社保底座 Sheet，关闭 `--no-deep-probe` 自动隐藏 L4 跨源核验表）与离线交互式 `用工成本与商业态势驾驶舱_<主体>.html`（含数据清洗提示条、L3/L4 深度研判 + 静态 `<svg>` 图表 + 实时筛选与 CSV 导出）。控制参数：`--no-social-security`、`--probe-top N`（默认 10）、`--no-deep-probe`。
 - `data_source`：实际数据产品、时间、dry-run、质量报告、分页数量 / 完整性、日期跨度、未知日期数及失败 / 空数据状态；`call_usage` 记录本报告内实际请求与精确请求复用次数，不跨任务复用。dry-run 的 `pagination` 为空，不能证明真实完整性。
 
 详细工具契约见 `references/mcp-tools-reference.md`，报告内容和样本边界见 `references/report-output.md`。

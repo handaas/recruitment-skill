@@ -30,8 +30,16 @@ import mcp_client
 from semantic_review import prepare_draft
 from render_report import render_html, render_markdown, html_to_pdf
 from benefits import benefit_sections, organize_benefits
+from labor_cost_model import build_labor_cost_model
+from recruitment_hygiene import clean_job_records
+from recruitment_cross_probe import probe_recruitment_cross
+from recruitment_forensics import build_recruitment_forensics
+from recruitment_conclusions import synthesize_recruitment_conclusions
+from deliver_labor_workbook import build_labor_cost_workbook
+from deliver_cockpit import render_labor_cockpit_html
 
 SAMPLE_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "report.example.json"
+VENDOR_ECHARTS_PATH = pathlib.Path(__file__).resolve().parent.parent / "assets" / "vendor" / "echarts.min.js"
 
 # Only the report's recruitment-data tools are orchestrated here; candidate
 # enterprise search is not automatically invoked by this skill.
@@ -40,6 +48,8 @@ T_PROFILE = "recruitment_employer_profile"
 T_DEMAND = "recruitment_demand_analysis"
 T_SALARY = "recruitment_salary"
 T_JOB_SEARCH = "recruitment_job_search"
+T_SOCIAL_SECURITY = "recruitment_social_security_info"
+T_BUSINESS_SCALE = "recruitment_business_scale"
 
 # Explicit focus values are also exposed by the CLI for questions whose meaning
 # cannot safely be resolved by keyword matching alone.
@@ -62,9 +72,44 @@ FOCUS_PATTERNS = {
 TOOL_LABELS = {
     T_TREND: "招聘趋势", T_PROFILE: "招聘画像", T_DEMAND: "招聘需求",
     T_SALARY: "职位薪酬", T_JOB_SEARCH: "职位检索",
+    T_SOCIAL_SECURITY: "社保信息", T_BUSINESS_SCALE: "企业经营规模",
 }
 PRODUCT_DETAILS = {"name": "招聘明细", "product_id": "66b338e274bf098447db7f09"}
 PRODUCT_STATISTICS = {"name": "招聘统计", "product_id": "66b338e274bf098447db7f1b"}
+PRODUCT_SOCIAL_SECURITY = {"name": "社保信息", "product_id": "66a25a5fc9953b6f556f310c"}
+PRODUCT_BUSINESS_SCALE = {"name": "企业经营规模", "product_id": "67189489ae286373219cdd32"}
+
+
+def _available_tool_names() -> set[str]:
+    """Safely inspect advertised MCP tools without running paid business calls."""
+    try:
+        if not mcp_client.get_connection_config():
+            return set()
+        return set(mcp_client.tool_names())
+    except Exception:
+        return set()
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name or "").strip()).strip("_")
+    return (cleaned or "目标企业")[:40]
+
+
+def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
+    """Produce domain-native Excel & cockpit HTML deliverables without altering report.html."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subject = payload.get("subject") or {}
+    safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
+    xlsx_path = out_dir / f"用工成本测算与薪酬结构_{safe_name}.xlsx"
+    cockpit_path = out_dir / f"用工成本与商业态势驾驶舱_{safe_name}.html"
+    build_labor_cost_workbook(payload, xlsx_path)
+    cockpit_path.write_text(render_labor_cockpit_html(payload, VENDOR_ECHARTS_PATH), encoding="utf-8")
+    deliverables = [
+        {"kind": "xlsx", "title": "用工成本测算与薪酬结构工作簿", "path": str(xlsx_path)},
+        {"kind": "cockpit_html", "title": "用工成本与商业态势交互驾驶舱", "path": str(cockpit_path)},
+    ]
+    payload["deliverables"] = deliverables
+    return deliverables
 
 
 def _requested_page_size(question: str) -> Optional[int]:
@@ -1202,7 +1247,13 @@ def build_dry_run_payload(raw: str, keyword_type: str, question: str = "", city:
                     page if tool in (T_SALARY, T_JOB_SEARCH) or (tool == T_DEMAND and plan["view"] == "details")
                     else profile) for tool in plan["tools"]}
     subject = build_subject(raw, resolve_enterprise_name(raw, keyword_type), keyword_type)
-    return _report_from_calls(subject, calls, plan, dry_run=True)
+    ss_sample = None
+    bs_sample = None
+    if plan["topics"] == ["full"] and "salary" not in plan.get("excluded", []):
+        ss_sample = {"year": "2025（样例）", "oldAgeInsuranceNum": 860, "medicalInsuranceNum": 858,
+                     "unemploymentInsuranceNum": 850, "employmentInjuryInsuranceNum": 860, "maternityInsuranceNum": 855}
+        bs_sample = {"enterpriseScale": "500-999人（样例）", "annualTurnover": "1亿-5亿元（样例）"}
+    return _report_from_calls(subject, calls, plan, dry_run=True, social_security=ss_sample, business_scale=bs_sample)
 
 
 # --------------------------------------------------------------------------- #
@@ -1442,7 +1493,8 @@ def _select_core(core: Mapping[str, Any], plan: Mapping[str, Any]) -> Dict[str, 
     return selected
 
 
-def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], plan: Mapping[str, Any], *, dry_run: bool) -> Dict[str, Any]:
+def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], plan: Mapping[str, Any], *,
+                       dry_run: bool, social_security: Any = None, business_scale: Any = None) -> Dict[str, Any]:
     date_start, date_end = plan.get("date_start", ""), plan.get("date_end", "")
     has_filters = bool(plan["city"] or plan["job_keyword"] or date_start or date_end)
     filtered = {tool: _filter_page(payload, plan["city"], plan["job_keyword"], date_start, date_end)
@@ -1476,11 +1528,26 @@ def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], pla
         products.append(PRODUCT_STATISTICS)
     if any(t in calls for t in (T_SALARY, T_JOB_SEARCH)) or (T_DEMAND in calls and plan["view"] == "details"):
         products.append(PRODUCT_DETAILS)
+    if social_security is not None and not _is_api_error(social_security):
+        products.append(PRODUCT_SOCIAL_SECURITY)
+    if business_scale is not None and not _is_api_error(business_scale):
+        products.append(PRODUCT_BUSINESS_SCALE)
     report = _assemble(subject, core, metrics, dry_run=dry_run, plan=plan, products=products)
+    model = build_labor_cost_model(report, social_security=social_security, business_scale=business_scale)
+    if social_security is not None:
+        model["social_security_raw"] = social_security
+    if business_scale is not None:
+        model["business_scale_raw"] = business_scale
+    report["core_analysis"]["labor_cost_model"] = model
     if core.get("benefit_label_quality"):
         report["data_source"]["content_quality"] = dict(core["benefit_label_quality"])
     if not dry_run:
-        _attach_call_status(report, {TOOL_LABELS[t]: p for t, p in calls.items()})
+        all_calls = dict(calls)
+        if social_security is not None:
+            all_calls[T_SOCIAL_SECURITY] = social_security
+        if business_scale is not None:
+            all_calls[T_BUSINESS_SCALE] = business_scale
+        _attach_call_status(report, {TOOL_LABELS[t]: p for t, p in all_calls.items()})
         failed = report["data_source"]["failed_products"]
         for label, info in plan.get("pagination", {}).items():
             if info["stop_reason"] == "error" and label not in failed:
@@ -1499,7 +1566,9 @@ def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], pla
 def build_payload(raw: str, keyword_type: str, view: str, page_size: int, question: str = "",
                   city: str = "", job_keyword: str = "", focus: Optional[Sequence[str]] = None,
                   sample_size: Optional[int] = None, max_pages: Optional[int] = None,
-                  date_start: str = "", date_end: str = "") -> Dict[str, Any]:
+                  date_start: str = "", date_end: str = "",
+                  include_social_security: bool = False,
+                  *, deep_probe: bool = False, probe_top: int = 10) -> Dict[str, Any]:
     city, job_keyword, warnings = _question_constraints(question, raw, city, job_keyword)
     plan = _focus_plan(question, focus, view, city, job_keyword, raw)
     plan["warnings"].extend(warnings)
@@ -1548,8 +1617,34 @@ def build_payload(raw: str, keyword_type: str, view: str, page_size: int, questi
                 args = mk_args
             sources[tool] = _collect_pages(tool, args, plan) if tool in detail_tools else _safe_call(tool, args)
         calls[logical_tool] = sources[tool]
+    social_security = None
+    business_scale = None
+    if include_social_security and plan["topics"] == ["full"] and "salary" not in plan.get("excluded", []):
+        avail = _available_tool_names()
+        if T_SOCIAL_SECURITY in avail:
+            social_security = _safe_call(T_SOCIAL_SECURITY, mk_args)
+        if T_BUSINESS_SCALE in avail:
+            business_scale = _safe_call(T_BUSINESS_SCALE, mk_args)
     subject = build_subject(raw, resolved, keyword_type)
-    return _report_from_calls(subject, calls, plan, dry_run=False)
+    report = _report_from_calls(subject, calls, plan, dry_run=False, social_security=social_security, business_scale=business_scale)
+    core = report.setdefault("core_analysis", {})
+    # First-step hygiene cleaning across collected job records
+    raw_jobs = core.get("job_records") or core.get("salary_records") or []
+    cleaned_jobs, hyg = clean_job_records(raw_jobs)
+    if "job_records" in core and isinstance(core["job_records"], list):
+        core["job_records"] = cleaned_jobs
+    model = build_labor_cost_model(report)
+    core["labor_cost_model"] = model
+    probe_res = probe_recruitment_cross(enterprise) if (deep_probe and probe_top > 0) else None
+    core["recruitment_forensics"] = build_recruitment_forensics(
+        model, probe_result=probe_res, deep_probe_enabled=bool(deep_probe), dry_run=False
+    )
+    report.setdefault("data_source", {})["enabled_modules"] = {
+        "social_security_enabled": bool(include_social_security),
+        "deep_probe_enabled": bool(deep_probe),
+    }
+    report["data_source"]["data_hygiene"] = hyg
+    return synthesize_recruitment_conclusions(report)
 
 
 # --------------------------------------------------------------------------- #
@@ -1576,6 +1671,11 @@ def main() -> None:
     parser.add_argument("--output", help="输出 JSON 路径；省略则打印到 stdout")
     parser.add_argument("--report-output", help="同时输出 HTML 报告（.html）与 Markdown 报告（.md）")
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
+    parser.add_argument("--include-social-security", action="store_true", default=True, help="全维度查询时自动探测并附带年报社保与经营规模底座（旧版MCP自动跳过）")
+    parser.add_argument("--no-social-security", action="store_false", dest="include_social_security", help="禁用社保与经营规模附加探测（交付物中彻底隐藏社保工作表）")
+    parser.add_argument("--probe-top", type=int, default=10, help="L4跨风险劳资争议与专利研发匹配探测上限（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="关闭L4跨风险/专利匹配核验（交付物中直接隐藏L4板块）")
+    parser.add_argument("--no-deliverables", action="store_true", help="仅生成标准报告文件，不生成测算Excel与驾驶舱HTML")
     args = parser.parse_args()
 
     page_size = args.page_size
@@ -1589,32 +1689,51 @@ def main() -> None:
         parser.error("--sample-size 和 --max-pages 必须为正整数")
 
     dry_run = not args.live
+    deep_on = not args.no_deep_probe
+    ss_on = bool(args.include_social_security)
     try:
         if dry_run:
             payload = build_dry_run_payload(args.enterprise, args.keyword_type, args.question, args.city,
                                             args.job_keyword, page_size, args.view, args.focus, args.sample_size, args.max_pages,
                                             args.date_start, args.date_end)
+            model = build_labor_cost_model(payload)
+            payload.setdefault("core_analysis", {})["labor_cost_model"] = model
+            payload["core_analysis"]["recruitment_forensics"] = build_recruitment_forensics(
+                model, deep_probe_enabled=deep_on, dry_run=True
+            )
+            payload.setdefault("data_source", {})["enabled_modules"] = {
+                "social_security_enabled": ss_on,
+                "deep_probe_enabled": deep_on,
+            }
+            _, hyg = clean_job_records(payload.get("core_analysis", {}).get("job_records") or [])
+            payload["data_source"]["data_hygiene"] = hyg
         else:
             payload = build_payload(args.enterprise, args.keyword_type, args.view, page_size,
                                     args.question, args.city, args.job_keyword, args.focus, args.sample_size, args.max_pages,
-                                    args.date_start, args.date_end)
+                                    args.date_start, args.date_end, include_social_security=ss_on,
+                                    deep_probe=deep_on, probe_top=max(0, args.probe_top))
     except ValueError as exc:
         parser.error(str(exc))
 
+    payload = synthesize_recruitment_conclusions(payload)
     payload = prepare_draft(payload)
 
-    if args.output:
-        out = pathlib.Path(args.output).expanduser()
+    out = pathlib.Path(args.output).expanduser() if args.output else None
+    base_out = pathlib.Path(args.report_output).expanduser() if args.report_output else None
+    html_path = (base_out.with_suffix(".html") if base_out.suffix.lower() not in (".html", ".htm") else base_out) if base_out else None
+    deliv_dir = (html_path.parent if html_path else out.parent) if (html_path or out) else None
+    if deliv_dir and not args.no_deliverables:
+        generate_deliverables(payload, deliv_dir)
+
+    if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json_dumps(payload, pretty=True), encoding="utf-8")
-        print_json({"ok": True, "json": str(out), "dry_run": dry_run})
+        print_json({"ok": True, "json": str(out), "deliverables": payload.get("deliverables", []), "dry_run": dry_run})
     else:
         print_json(payload)
 
-    if args.report_output:
-        base_out = pathlib.Path(args.report_output).expanduser()
-        base_out.parent.mkdir(parents=True, exist_ok=True)
-        html_path = base_out.with_suffix(".html") if base_out.suffix.lower() not in (".html", ".htm") else base_out
+    if html_path:
+        html_path.parent.mkdir(parents=True, exist_ok=True)
         md_path = html_path.with_suffix(".md")
         html_path.write_text(render_html(payload), encoding="utf-8")
         md_path.write_text(render_markdown(payload), encoding="utf-8")
@@ -1622,7 +1741,8 @@ def main() -> None:
             pdf_path = pathlib.Path(args.pdf_output).expanduser()
             pdf_path.parent.mkdir(parents=True, exist_ok=True)
             html_to_pdf(render_html(payload), str(pdf_path))
-        print_json({"ok": True, "html": str(html_path), "markdown": str(md_path), "pdf": str(pdf_path) if args.pdf_output else None, "dry_run": dry_run})
+        print_json({"ok": True, "html": str(html_path), "markdown": str(md_path), "pdf": str(pdf_path) if args.pdf_output else None,
+                    "deliverables": payload.get("deliverables", []), "dry_run": dry_run})
 
 
 if __name__ == "__main__":
