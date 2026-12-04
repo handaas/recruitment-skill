@@ -75,7 +75,7 @@ python scripts/compose_report.py \
   --report-output output/salary.html
 ```
 
-命令同时生成 `output/salary.json`、`output/salary.html`、`output/salary.md`，并同步产出 **5-Sheet《用工成本测算与薪酬结构_<主体>.xlsx》** 与 **离线交互驾驶舱《用工成本与商业态势驾驶舱_<主体>.html》**（如需跳过业务扩展交付件，可传 `--no-deliverables`）。生成含图表的 HTML 需要 Node.js（推荐当前 LTS，无需 npm 包），Markdown 输出不需要 Node。报告会明确标记为虚构样例；它只验证本地编排与渲染，不证明企业的真实招聘数据。
+命令同时生成 `output/salary.json`、`output/salary.html` 和 `output/salary.md`；生成含图表的 HTML 需要 Node.js（推荐当前 LTS，无需 npm 包），Markdown 输出不需要 Node。报告会明确标记为虚构样例；它只验证本地编排与渲染，不证明企业的真实招聘数据。
 
 ## 问题驱动的报告
 
@@ -289,8 +289,10 @@ python scripts/compose_report.py \
 | `output/jobs.html` | 可分享的研究报告，含统一 CSS 与图表；直接打开无需 Node / 服务器 / 网络，图表先显示内嵌静态 SVG，允许 JavaScript 时增强交互 |
 | `output/jobs.md` | 与 HTML 同内容的 Markdown（生成不需要 Node.js） |
 | `output/jobs.json` | 结构化报告和问题 / 口径元数据 |
+| `output/用工成本测算与薪酬结构_<主体>.xlsx` | 多工作表薪酬与用工成本台账，汇总岗位薪资结构、城市分布与人员规模参考 |
+| `output/用工成本与商业态势驾驶舱_<主体>.html` | 离线交互招聘与薪酬分析看板，浏览器直接打开 |
 
-如已安装 Playwright 和 Chromium，可额外传 `--pdf-output output/jobs.pdf`；生成含图表的 HTML / PDF 另需 Node.js（推荐当前 LTS，无需 npm 包）。
+如已安装 Playwright 和 Chromium，可额外传 `--pdf-output output/jobs.pdf`；生成含图表的 HTML / PDF 另需 Node.js（推荐当前 LTS，无需 npm 包）。附加 `--no-deliverables` 时仅生成基础报告。
 
 HTML 打开时先显示生成期内嵌的静态 SVG 图表，无需 JavaScript；允许 JavaScript 时再以 ECharts 增强 tooltip、图例等交互，交互失败仍保留静态图表。静态优先渲染不保证会剥离 SVG / 图片或只展示 HTML 源码的平台能显示图表。
 
@@ -332,7 +334,7 @@ python scripts/render_report.py \
 
 ## 效果预览
 
-当前提供 [广州探迹科技有限公司九类真实查询报告](output/live-guangzhou-tanji-20261027-233406/README.md)，包括综合、趋势、画像、需求、薪酬、岗位、城市与薪酬、学历经验及指定岗位薪酬。该目录是分页改造前的一次历史运行：每类均提供 HTML、Markdown 和 JSON；指定深圳算法工程师只在当时取得的首屏中未匹配，不代表其他页面不存在。
+当前提供 [广州探迹科技有限公司九类真实查询报告](output/live-guangzhou-tanji-20261027-233406/README.md)，包括综合、趋势、画像、需求、薪酬、岗位、城市与薪酬、学历经验及指定岗位薪酬。该目录为早期版本生成的历史运行快照：每类均提供 HTML、Markdown 和 JSON；指定深圳算法工程师只在当时取得的首屏中未匹配，不代表其他页面不存在。
 
 这组历史报告的具体调用、查询时间和脱敏状态见报告目录的 `calls.json`。当时的职位明细为首屏样本，不能用于证明当前多页采样行为；原始统计口径与职位检索记录总量不能互相替代。
 
