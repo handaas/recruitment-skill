@@ -25,13 +25,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
+import contextlib
 import json
 import logging
 import os
+import threading
+import time
 import pathlib
 import urllib.parse
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from common import (
     DOMAIN_UPPER,
@@ -326,6 +330,292 @@ def sys_exec() -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Per-product rate limiter (5 QPS) & persistent MCP session pool
+# --------------------------------------------------------------------------- #
+
+DEFAULT_PRODUCT_QPS = 5.0
+_RATE_LIMIT_SLEEP = time.sleep
+
+TOOL_PRODUCT_IDS: Dict[str, Tuple[str, ...]] = {
+    "recruitment_business_scale": ("67189489ae286373219cdd32",),
+    "recruitment_demand_analysis": ("66b338e274bf098447db7f09", "66b338e274bf098447db7f1b",),
+    "recruitment_employer_profile": ("66b338e274bf098447db7f1b",),
+    "recruitment_enterprise_search": ("675cea1f0e009a9ea37edaa1",),
+    "recruitment_job_search": ("66b338e274bf098447db7f09",),
+    "recruitment_salary": ("66b338e274bf098447db7f09",),
+    "recruitment_social_security_info": ("66a25a5fc9953b6f556f310c",),
+    "recruitment_trend": ("66b338e274bf098447db7f1b",),
+    "recruitment_patent_stats": ('66d5b7df537c3f61d646c230',),
+    "recruitment_court_hearings": ('66a0e123bc2d198e864482c4',),
+    "recruitment_litigation_risk_profile": ('66bb1aa834d3cd3e43928163',),
+}
+
+
+def _resolve_product_qps(default: float = DEFAULT_PRODUCT_QPS) -> float:
+    raw = os.environ.get("HANDAAS_PRODUCT_QPS")
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(str(raw).strip())
+    except ValueError:
+        return default
+    if val != val or val == float("inf") or val == float("-inf"):
+        return default
+    return val
+
+
+def _reuse_session_enabled() -> bool:
+    raw = os.environ.get("HANDAAS_MCP_REUSE_SESSION", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _product_keys_for_tool(tool: str) -> Tuple[str, ...]:
+    pids = TOOL_PRODUCT_IDS.get(tool)
+    return pids if pids else (tool,)
+
+
+class _ProductRateLimiter:
+    """相同 product_id 的线程安全频率限制器（默认 5 QPS，不同商品互不阻塞）。"""
+
+    def __init__(self, qps: Optional[float] = None, sleep_fn: Any = None) -> None:
+        self._fixed_qps = qps
+        self._sleep = sleep_fn or _RATE_LIMIT_SLEEP
+        self._lock = threading.Lock()
+        self._next_allowed: Dict[str, float] = {}
+
+    def _qps(self) -> float:
+        return _resolve_product_qps() if self._fixed_qps is None else self._fixed_qps
+
+    def acquire(self, *product_ids: str) -> float:
+        qps = self._qps()
+        keys = tuple(dict.fromkeys(pid for pid in product_ids if pid))
+        if qps <= 0 or not keys:
+            return 0.0
+        interval = 1.0 / qps
+        with self._lock:
+            now = time.monotonic()
+            if len(self._next_allowed) > 1024:
+                self._next_allowed = {k: v for k, v in self._next_allowed.items() if v > now}
+            scheduled = max([now, *(self._next_allowed.get(k, now) for k in keys)])
+            next_slot = scheduled + interval
+            for k in keys:
+                self._next_allowed[k] = next_slot
+            wait = max(0.0, scheduled - now)
+        if wait > 0:
+            self._sleep(wait)
+        return wait
+
+    def reset(self, product_id: Optional[str] = None) -> None:
+        with self._lock:
+            if product_id is None:
+                self._next_allowed.clear()
+            else:
+                self._next_allowed.pop(product_id, None)
+
+
+_PRODUCT_RATE_LIMITER = _ProductRateLimiter()
+
+
+class _PersistentMcpPool:
+    """复用 MCP 会话的轻量连接池（单后台事件循环线程，进程退出自动关闭）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._sessions: Dict[Tuple[Any, ...], Tuple[Any, contextlib.AsyncExitStack]] = {}
+        self._key_locks: Dict[Tuple[Any, ...], asyncio.Lock] = {}
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if (
+                self._loop is not None
+                and not self._loop.is_closed()
+                and self._thread is not None
+                and self._thread.is_alive()
+            ):
+                return self._loop
+            ready = threading.Event()
+            holder: Dict[str, asyncio.AbstractEventLoop] = {}
+
+            def _runner() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                holder["loop"] = loop
+                ready.set()
+                try:
+                    loop.run_forever()
+                finally:
+                    try:
+                        loop.close()
+                    except Exception:
+                        pass
+
+            thread = threading.Thread(target=_runner, name="handaas-mcp-pool", daemon=True)
+            thread.start()
+            ready.wait(timeout=5.0)
+            self._loop = holder["loop"]
+            self._thread = thread
+            return self._loop
+
+    def _session_key(self, conn: Dict[str, Any], timeout: int) -> Tuple[Any, ...]:
+        if conn["mode"] == "remote":
+            return ("remote", conn["url"], conn.get("token", ""), int(timeout))
+        return ("local", conn["server_path"], sys_exec())
+
+    async def _open_session(self, conn: Dict[str, Any], timeout: int) -> Tuple[Any, contextlib.AsyncExitStack]:
+        stack = contextlib.AsyncExitStack()
+        try:
+            if conn["mode"] == "remote":
+                try:
+                    import httpx
+                    from mcp import ClientSession
+                    from mcp.client.streamable_http import streamable_http_client
+                except Exception as exc:  # pragma: no cover
+                    raise ConfigError("调用 Remote MCP 需要 Python 包 mcp 和 httpx。请运行：pip install 'mcp>=1.6.0' httpx") from exc
+                url = conn["url"]
+                token = conn.get("token", "")
+                headers, params = _remote_auth_options(url, token)
+                http_client = await stack.enter_async_context(
+                    httpx.AsyncClient(headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True)
+                )
+                streams = await stack.enter_async_context(streamable_http_client(url=url, http_client=http_client))
+                read_stream, write_stream, *_ = streams
+            else:
+                try:
+                    from mcp import ClientSession, StdioServerParameters
+                    from mcp.client.stdio import stdio_client
+                except Exception as exc:  # pragma: no cover
+                    raise ConfigError("调用本地 MCP 需要 Python 包 mcp。请运行：pip install 'mcp>=1.6.0'") from exc
+                server_path = conn["server_path"]
+                server_cwd = str(pathlib.Path(server_path).resolve().parents[1])
+                wrapper = str(pathlib.Path(__file__).resolve().parents[2] / "assets" / "mcp_server_wrapper.py")
+                params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=None, cwd=server_cwd)
+                streams = await stack.enter_async_context(stdio_client(params))
+                read_stream, write_stream, *_ = streams
+            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            await asyncio.wait_for(session.initialize(), timeout=timeout)
+            return session, stack
+        except BaseException as exc:
+            try:
+                await stack.aclose()
+            except BaseException as close_exc:
+                if isinstance(exc, asyncio.CancelledError) and not isinstance(close_exc, asyncio.CancelledError):
+                    raise close_exc from None
+            raise
+
+    async def _get_session(self, key: Tuple[Any, ...], conn: Dict[str, Any], timeout: int) -> Any:
+        entry = self._sessions.get(key)
+        if entry is not None:
+            return entry[0]
+        lock = self._key_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            entry = self._sessions.get(key)
+            if entry is not None:
+                return entry[0]
+            session, stack = await self._open_session(conn, timeout)
+            self._sessions[key] = (session, stack)
+            return session
+
+    async def _evict(self, key: Tuple[Any, ...]) -> Optional[BaseException]:
+        entry = self._sessions.pop(key, None)
+        if entry is not None:
+            try:
+                await entry[1].aclose()
+            except BaseException as close_exc:
+                return close_exc
+        return None
+
+    async def _call_tool_async(
+        self, key: Tuple[Any, ...], conn: Dict[str, Any], tool: str, arguments: Dict[str, Any], timeout: int
+    ) -> Any:
+        session = await self._get_session(key, conn, timeout)
+        try:
+            result = await asyncio.wait_for(session.call_tool(tool, arguments), timeout=timeout)
+            return _extract_tool_result(result)
+        except BaseException as exc:
+            close_exc = await self._evict(key)
+            if isinstance(exc, asyncio.CancelledError) and close_exc is not None and not isinstance(close_exc, asyncio.CancelledError):
+                raise close_exc from None
+            raise
+
+    async def _list_tools_async(self, key: Tuple[Any, ...], conn: Dict[str, Any], timeout: int) -> Any:
+        session = await self._get_session(key, conn, timeout)
+        try:
+            result = await asyncio.wait_for(session.list_tools(), timeout=timeout)
+            return _plain(result)
+        except BaseException as exc:
+            close_exc = await self._evict(key)
+            if isinstance(exc, asyncio.CancelledError) and close_exc is not None and not isinstance(close_exc, asyncio.CancelledError):
+                raise close_exc from None
+            raise
+
+    def _submit(self, coro: Any, timeout: int) -> Any:
+        loop = self._ensure_loop()
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        return future.result(timeout=max(int(timeout), 1) + 30)
+
+    def call_tool(self, conn: Dict[str, Any], tool: str, arguments: Dict[str, Any], timeout: int) -> Any:
+        key = self._session_key(conn, timeout)
+        if conn["mode"] == "remote":
+            with _private_remote(conn["url"], conn.get("token", "")):
+                return self._submit(self._call_tool_async(key, conn, tool, arguments, timeout), timeout)
+        return self._submit(self._call_tool_async(key, conn, tool, arguments, timeout), timeout)
+
+    def list_tools(self, conn: Dict[str, Any], timeout: int) -> Any:
+        key = self._session_key(conn, timeout)
+        if conn["mode"] == "remote":
+            with _private_remote(conn["url"], conn.get("token", "")):
+                return self._submit(self._list_tools_async(key, conn, timeout), timeout)
+        return self._submit(self._list_tools_async(key, conn, timeout), timeout)
+
+    async def _close_all_async(self) -> None:
+        items = list(self._sessions.items())
+        self._sessions.clear()
+        self._key_locks.clear()
+        for _key, (_sess, stack) in items:
+            try:
+                await stack.aclose()
+            except BaseException:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            loop = self._loop
+            thread = self._thread
+            self._loop = None
+            self._thread = None
+        if loop is None or loop.is_closed():
+            return
+        try:
+            fut = asyncio.run_coroutine_threadsafe(self._close_all_async(), loop)
+            fut.result(timeout=3.0)
+        except BaseException:
+            pass
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except BaseException:
+            pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+
+_SESSION_POOL = _PersistentMcpPool()
+_ORIG_REMOTE_CALL_TOOL = _remote_call_tool
+_ORIG_LOCAL_CALL_TOOL = _local_call_tool
+_ORIG_REMOTE_LIST_TOOLS = _remote_list_tools
+_ORIG_LOCAL_LIST_TOOLS = _local_list_tools
+
+
+def close_sessions() -> None:
+    """Close any cached persistent MCP sessions."""
+    _SESSION_POOL.close()
+
+
+atexit.register(close_sessions)
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
@@ -343,14 +633,23 @@ def _require_connection() -> Dict[str, Any]:
 def list_tools(*, timeout: int = 60) -> Any:
     conn = _require_connection()
     if conn["mode"] == "remote":
+        if _reuse_session_enabled() and _remote_list_tools is _ORIG_REMOTE_LIST_TOOLS:
+            return _SESSION_POOL.list_tools(conn, timeout)
         return asyncio.run(_remote_list_tools(conn["url"], conn.get("token", ""), timeout))
+    if _reuse_session_enabled() and _local_list_tools is _ORIG_LOCAL_LIST_TOOLS:
+        return _SESSION_POOL.list_tools(conn, timeout)
     return asyncio.run(_local_list_tools(conn["server_path"], timeout))
 
 
 def call_tool(tool: str, arguments: Dict[str, Any], *, timeout: int = 60) -> Any:
     conn = _require_connection()
+    _PRODUCT_RATE_LIMITER.acquire(*_product_keys_for_tool(tool))
     if conn["mode"] == "remote":
+        if _reuse_session_enabled() and _remote_call_tool is _ORIG_REMOTE_CALL_TOOL:
+            return _SESSION_POOL.call_tool(conn, tool, arguments, timeout)
         return asyncio.run(_remote_call_tool(conn["url"], conn.get("token", ""), tool, arguments, timeout))
+    if _reuse_session_enabled() and _local_call_tool is _ORIG_LOCAL_CALL_TOOL:
+        return _SESSION_POOL.call_tool(conn, tool, arguments, timeout)
     return asyncio.run(_local_call_tool(conn["server_path"], tool, arguments, timeout))
 
 
@@ -393,6 +692,8 @@ def main() -> None:
     except Exception as exc:
         print_json({"ok": False, "error": str(exc)})
         raise SystemExit(1)
+    finally:
+        close_sessions()
 
 
 if __name__ == "__main__":

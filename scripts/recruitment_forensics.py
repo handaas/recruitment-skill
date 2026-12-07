@@ -135,7 +135,7 @@ def build_recruitment_forensics(
                 "dimension": "劳资争议与用工合规校验",
                 "signal": f"近样本开庭 {hr_n} 条中含劳动/劳务争议 {ld} 条（占比 {ld_ratio * 100:.1f}%）{ex_note}",
                 "severity": labor_sev,
-                "note": "仅依据劳动/劳务/竞业类案由定级劳资风险，严禁将一般商事被执行直接归因为劳资摩擦。",
+                "note": "仅依据劳动/劳务/竞业类案由定级劳资风险，注意区分，不宜直接将一般商事被执行直接归因为劳资摩擦。",
             })
             l4_cross.append({
                 "dimension": "研发招聘热度 vs 专利存量匹配",

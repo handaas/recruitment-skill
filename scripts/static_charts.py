@@ -194,12 +194,38 @@ def _prefix_svg_ids(svg: str, prefix: str) -> str:
     return re.sub(r"<[^>]+>", rewrite_tag, svg)
 
 
+def _find_node() -> str | None:
+    """Locate node across PATH and common nvm/fnm/volta/Homebrew/Windows installs
+    so non-login agent subshells (WorkBuddy, Claude Desktop, Cursor, etc.) find it."""
+    found = shutil.which("node")
+    if found:
+        return found
+    home = pathlib.Path.home()
+    candidates: List[pathlib.Path] = [
+        pathlib.Path("/opt/homebrew/bin/node"),
+        pathlib.Path("/usr/local/bin/node"),
+        home / ".volta" / "bin" / "node",
+        pathlib.Path(r"C:\Program Files\nodejs\node.exe"),
+    ]
+    nvm_root = home / ".nvm" / "versions" / "node"
+    if nvm_root.is_dir():
+        nvm_bins = sorted(nvm_root.glob("v*/bin/node"), reverse=True)
+        candidates.extend(nvm_bins)
+    fnm_root = home / ".fnm" / "node-versions"
+    if fnm_root.is_dir():
+        candidates.extend(sorted(fnm_root.glob("v*/installation/bin/node"), reverse=True))
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def _render_svg_batch(jobs: Sequence[Dict[str, Any]], vendor_path: pathlib.Path) -> List[str]:
     """Render all jobs in a single node subprocess; raise on any failure."""
     vendor = vendor_path.resolve()
     if not vendor.is_file():
         raise RuntimeError(f"缺少本地 ECharts 图表库：{vendor}；无法生成静态图表。")
-    node = shutil.which("node")
+    node = _find_node()
     if not node:
         raise RuntimeError("生成静态图表需要 Node.js，但当前环境中找不到 node 可执行文件。")
     payload = json.dumps(jobs, ensure_ascii=False, separators=(",", ":"))

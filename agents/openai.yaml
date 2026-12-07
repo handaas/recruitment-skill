@@ -1,4 +1,9 @@
 interface:
-  display_name: "用工成本与商业态势"
-  short_description: "基于 HandaaS 招聘与社保大数据，测算在招显性用工成本、拆解城市/岗位族梯度，产出 5-Sheet 测算 Excel、多维交互驾驶舱 HTML 及兼容研报。"
-  default_prompt: "使用 $recruitment-report 分析「企业名称」的用工成本与商业态势：按问题或全维度调用招聘 MCP（兼容社保与规模底座），输出用工成本测算工作簿 .xlsx 与多维交互驾驶舱 .html。"
+  display_name: "企业用工成本与商业态势分析（V2）"
+  short_description: "V2 高质量交付物驱动：企业用工成本与商业态势分析（单一旗舰双态看板 + 领域 Office + IM 速报 + A4 PDF）"
+  default_prompt: >-
+    严格执行 recruitment-skill V2 三步脚本闭环：
+    1) 视情况轻量澄清（带(推荐)项）；
+    2) 运行 python3 <SKILL_DIR>/scripts/collect_data.py 采集清洗并输出 data.json；
+    3) 结合 data.json 编写可选 ai_insights.json 深化研判；
+    4) 运行 python3 <SKILL_DIR>/scripts/build_deliverables.py 编译单一旗舰双态 HTML、领域 Office、IM 速报与可选 PDF，确保 verify_gate.py 返回 ok:true（严禁产出旧版 report.html/report.md 或甩锅文案）。

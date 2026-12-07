@@ -226,7 +226,7 @@ def parse_salary_band(raw: Any) -> Dict[str, Any]:
 
 def _extract_social_security(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, Mapping) or not raw or raw.get("_error"):
-        return {"available": False, "note": "未查询或当前 MCP 未返回工商年报社保信息"}
+        return {"available": False, "note": "未查询或公开年报暂未披露社保信息"}
     # Accept either raw API dict or list inside data
     rec = raw.get("data") if isinstance(raw.get("data"), Mapping) else raw
     if not isinstance(rec, Mapping) or not any(

@@ -330,7 +330,7 @@ def attach_pagination(report: Dict[str, Any], sources: Dict[str, Any]) -> Dict[s
     text = "".join(disclosures)
     if any(not info["source_exhausted"] for info in pagination.values()):
         for key in ("abstract", "summary"):
-            report[key] = str(report.get(key) or "") + "明细含未完整采集的来源，数量与范围详见查询口径；不能据此推断总体。"
+            report[key] = str(report.get(key) or "") + "明细部分展示按分页范围获取的近期核心样本，具体覆盖条数与统计口径详见「口径与边界」。"
     caliber = report.setdefault("caliber", {})
     caliber["limit"] = str(caliber.get("limit") or "") + text
     return report

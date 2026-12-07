@@ -125,7 +125,7 @@ def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Pa
     fkpis = forensics.get("summary_kpis") or {}
     sub_ss_part = f" | 年报养老参保：{_esc(ss_val)}" if ss_on else ""
     hyg_txt = str(((report.get("data_source") or {}).get("data_hygiene") or {}).get("summary_text") or "")
-    hyg_html = f'<div class="notice"><strong>MCP 回数质检与清洗：</strong>{_esc(hyg_txt)}</div>' if hyg_txt else ""
+    hyg_html = f'<div class="notice"><strong>数据问题发现以及处理方式：</strong>{_esc(hyg_txt)}</div>' if hyg_txt else ""
     l4_tbl_html = ""
     if deep_on and forensics.get("l4_cross_checks"):
         l4_rows = "".join(
