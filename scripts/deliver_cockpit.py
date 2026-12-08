@@ -132,10 +132,10 @@ def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Pa
             f'<tr><td><strong>{_esc(x["dimension"])}</strong></td><td><span class="badge">{_esc(x["severity"])}</span></td><td>{_esc(x["signal"])}</td><td>{_esc(x["note"])}</td></tr>'
             for x in forensics["l4_cross_checks"]
         )
-        l4_tbl_html = f'<table style="margin-top:10px;"><thead><tr><th>跨源核验维度（L4）</th><th>关注级</th><th>客观信号</th><th>核验提示</th></tr></thead><tbody>{l4_rows}</tbody></table>'
+        l4_tbl_html = f'<table style="margin-top:10px;"><thead><tr><th>多维交叉核对维度</th><th>关注级</th><th>客观信号</th><th>核验提示</th></tr></thead><tbody>{l4_rows}</tbody></table>'
     forensic_html = (
         '<section class="table-card" style="margin-bottom:16px;">'
-        f'<div class="panel-title">{"组织岗位结构与跨风险/专利深度核验（L3+L4）" if deep_on else "组织岗位结构与薪酬分位分析（L3）"}</div>'
+        f'<div class="panel-title">{"组织岗位结构与劳资/专利关联核对" if deep_on else "组织岗位结构与薪酬分位分析"}</div>'
         '<div class="kpi-grid">'
         f'<div class="kpi"><div class="label">研发 / 销售岗位占比</div><div class="val">{_esc(fkpis.get("rd_share_pct", "-"))} / {_esc(fkpis.get("sales_share_pct", "-"))}</div><div class="hint">姿态：{_esc(fkpis.get("hiring_posture", "-"))}</div></div>'
         f'<div class="kpi"><div class="label">样本月薪中位数 / P90</div><div class="val">{_esc(fkpis.get("median_monthly_pay", "-"))}</div><div class="hint">P90 高薪线：{_esc(fkpis.get("p90_monthly_pay", "-"))}</div></div>'

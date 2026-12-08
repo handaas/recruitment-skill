@@ -248,7 +248,7 @@ def _set_date_scope(plan: Dict[str, Any], date_start: str = "", date_end: str = 
     if date_start or date_end:
         plan["warnings"].append(
             f"请求发布日期范围：{date_start or '不限起日'} 至 {date_end or '不限止日'}（含边界）。"
-            "上游不支持日期筛选且未承诺排序，仅对已读取明细本地过滤；缺失或无法解析日期的记录不纳入该窗口，企业汇总仍保持原口径。")
+            "公开数据源不支持日期筛选且未承诺排序，仅对已读取明细本地过滤；缺失或无法解析日期的记录不纳入该窗口，企业汇总仍保持原口径。")
         if not paged:
             plan["warnings"].append("本次仅查询企业汇总，未查询职位明细，不能应用上述发布日期窗口；趋势接口仍仅为当前和近三个月口径。")
     elif paged:
@@ -777,7 +777,21 @@ def build_metrics(trend: Mapping[str, Any], job_search_total: Any) -> List[Dict[
     metrics.append({"label": "近三月招聘人数", "value": _count_text(last3) or "-", "hint": "近三个月招聘人数；与当前值为不同时间口径"})
     metrics.append({"label": "近三月岗位数", "value": _count_text(t.get("recruitingLastThreeMonthNo")) or "-", "hint": "近三月发布岗位数"})
     avg_update = t.get("recruitingAvgUpdate")
-    metrics.append({"label": "平均更新频率", "value": (f"{_text(avg_update)} 秒" if avg_update is not None else "-"), "hint": "岗位平均更新频率（上游单位：秒）"})
+    avg_update_val = "-"
+    if avg_update is not None and str(avg_update).strip() not in ("", "-"):
+        try:
+            sec = float(str(avg_update).strip())
+            if sec >= 86400:
+                avg_update_val = f"约 {sec / 86400:.1f} 天"
+            elif sec >= 3600:
+                avg_update_val = f"约 {sec / 3600:.1f} 小时"
+            elif sec >= 60:
+                avg_update_val = f"约 {sec / 60:.0f} 分钟"
+            else:
+                avg_update_val = f"{int(sec)} 秒"
+        except (TypeError, ValueError):
+            avg_update_val = _text(avg_update) or "-"
+    metrics.append({"label": "平均更新频率", "value": avg_update_val, "hint": "在招岗位平均刷新周期（由原始秒数换算）"})
     avg_salary = t.get("recruitingAvgWorkingSalary")
     avg_salary_text = _money_per_month(avg_salary) or "-"
     metrics.append({"label": "平均薪酬", "value": avg_salary_text, "hint": "在招岗位平均薪酬（元/月）"})
@@ -1409,9 +1423,9 @@ def _collect_pages(tool: str, args: Mapping[str, Any], plan: Dict[str, Any]) -> 
     plan["pagination"][TOOL_LABELS[tool]] = info
     pages, fetched, matched = info["pages_fetched"], info["rows_fetched"], info["sample_count"]
     total, reason, target = info["upstream_total"], info["stop_reason"], plan["sample_size"]
-    prefix = f"{TOOL_LABELS[tool]}读取 {pages} 页、上游返回 {fetched} 条，取得 {matched} 条样本"
+    prefix = f"{TOOL_LABELS[tool]}读取 {pages} 页、公开登记记录返回 {fetched} 条，取得 {matched} 条样本"
     if total is not None:
-        prefix += (f"；上游企业未筛选记录总数 {total}，按单页 {info['page_size']} 条预计 {info['total_pages']} 页"
+        prefix += (f"；公开记录总量 {total}，按单页 {info['page_size']} 条预计 {info['total_pages']} 页"
                    f"；尚未扫描 {info['remaining_rows']} 条，尚未获取 {info['unfetched_rows']} 条"
                    f"（按请求页大小预计还需 {info['remaining_pages']} 页）")
     if matched_dates:
@@ -1430,11 +1444,11 @@ def _collect_pages(tool: str, args: Mapping[str, Any], plan: Dict[str, Any]) -> 
         previous = "上一页" if info["repeated_from_page"] == pages - 1 else f"第 {info['repeated_from_page']} 页"
         plan["warnings"].append(f"第 {pages} 页与{previous}完全相同，疑似重复页，已停止翻页；重复返回量不计入有效采集量。")
     elif reason == "total_changed":
-        plan["warnings"].append(f"翻页期间上游 total 从 {total} 变为 {info['latest_total']}，本次未形成同一总量下的完整采集。")
+        plan["warnings"].append(f"翻页期间公开记录总量从 {total} 变为 {info['latest_total']}，本次未形成同一总量下的完整采集。")
     elif reason == "missing_total":
         plan["warnings"].append("明细接口未返回有效 total，不能计算总页数或宣称采集完整，已停止继续调用。")
     elif reason == "count_mismatch":
-        plan["warnings"].append(f"有效返回量 {info['rows_accepted']} 超过上游 total={total}，数量不一致，不标记为完整。")
+        plan["warnings"].append(f"有效返回量 {info['rows_accepted']} 超过公开记录总量 {total}，数量不一致，不标记为完整。")
     elif reason in ("total_exhausted", "empty_page") and target is not None and matched < target:
         plan["warnings"].append(f"数据源共返回 {fetched} 条，本次样本 {matched} 条，未达到目标 {target} 条；停止原因：{reason}。")
     return result
@@ -1683,8 +1697,8 @@ def main() -> None:
     parser.add_argument("--pdf-output", help="额外输出 PDF 报告（.pdf）；需要 Playwright + Chromium")
     parser.add_argument("--include-social-security", action="store_true", default=True, help="全维度查询时自动探测并附带年报社保与经营规模底座（旧版MCP自动跳过）")
     parser.add_argument("--no-social-security", action="store_false", dest="include_social_security", help="禁用社保与经营规模附加探测（交付物中彻底隐藏社保工作表）")
-    parser.add_argument("--probe-top", type=int, default=10, help="L4跨风险劳资争议与专利研发匹配探测上限（默认10）")
-    parser.add_argument("--no-deep-probe", action="store_true", help="关闭L4跨风险/专利匹配核验（交付物中直接隐藏L4板块）")
+    parser.add_argument("--probe-top", type=int, default=10, help="劳资争议与专利研发关联核对上限（默认10）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="关闭劳资争议与专利匹配核对（交付物自动省略对应板块）")
     parser.add_argument("--no-deliverables", action="store_true", help="仅生成标准报告文件，不生成测算Excel与驾驶舱HTML")
     args = parser.parse_args()
 

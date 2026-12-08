@@ -44,7 +44,7 @@ def organize_report(report: dict[str, Any], review: dict[str, Any] | None = None
         if label in ("当前招聘人数", "近三月招聘人数", "近三月岗位数"):
             metric["value"] = _count_text(metric.get("value"))
         if label == "在招岗位数":
-            metric.update(label="职位检索命中记录数", hint="上游职位记录总数，非当前在招或实际录用人数")
+            metric.update(label="职位检索命中记录数", hint="公开记录职位总数，非当前在招或实际录用人数")
         elif label == "当前页样本城市数":
             metric.update(label="本次样本城市数", hint="仅本报告已有明细样本中的城市标签数，不代表全部岗位")
         elif label == "城市CR3":

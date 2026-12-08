@@ -117,17 +117,26 @@ def compile_deliverables(
             raw_md = p.read_text(encoding="utf-8")
             p.write_text(sanitize_scope_copy(raw_md), encoding="utf-8")
 
-    # Ensure a crisp V2 IM Decision Brief Markdown always exists
-    md_files = [p for p in out_dir.glob("*.md") if p.name != "report.md"]
-    if not md_files:
+    # Ensure the IM Decision Brief Markdown is always freshly rendered from the current bundle
+    domain_md = [
+        pathlib.Path(str(item.get("path") or ""))
+        for item in deliverables
+        if str(item.get("path") or "").lower().endswith(".md") and pathlib.Path(str(item.get("path") or "")).is_file()
+    ]
+    if not domain_md:
+        for old_md in out_dir.glob("*.md"):
+            if old_md.is_file():
+                old_md.unlink()
         subj = bundle.get("subject") or {}
         safe_name = _safe_filename(str(subj.get("enterprise") or subj.get("keywords") or subj.get("matchKeyword") or subj.get("match_raw") or "企业分析"))
         brief_path = out_dir / f"{BRIEF_PREFIX}_{safe_name}.md"
         brief_path.write_text(render_domain_brief_md(bundle), encoding="utf-8")
-        deliverables.append({"kind": "brief_md", "title": f"{BRIEF_PREFIX}（IM直发）", "path": str(brief_path)})
+        deliverables.append({"kind": "brief_md", "title": f"{BRIEF_PREFIX}（摘要速报）", "path": str(brief_path)})
     else:
-        # Ensure existing domain brief also contains formal caliber & glossary markers
-        bp0 = md_files[0]
+        bp0 = domain_md[0]
+        for old_md in out_dir.glob("*.md"):
+            if old_md.is_file() and old_md.resolve() != bp0.resolve():
+                old_md.unlink()
         btxt = sanitize_scope_copy(bp0.read_text(encoding="utf-8"))
         if "口径与边界" not in btxt or "术语注释" not in btxt:
             btxt = btxt.rstrip() + "\n\n" + render_domain_brief_md(bundle)
@@ -140,7 +149,7 @@ def compile_deliverables(
             main_html = html_files[0]
             pdf_path = main_html.with_suffix(".pdf")
             cockpit_html_to_pdf(main_html.read_text(encoding="utf-8"), pdf_path)
-            deliverables.append({"kind": "pdf", "title": "出版级 A4 PDF 报告", "path": str(pdf_path)})
+            deliverables.append({"kind": "pdf", "title": "A4 PDF 报告", "path": str(pdf_path)})
 
     data_path = out_dir / "data.json"
     if not any(d.get("kind") == "data_json" for d in deliverables):

@@ -105,7 +105,7 @@ def _pagination_gate(report: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = False, is_l4: bool = False) -> Tuple[str, float]:
     if is_l4:
-        return "高置信(跨源核验)", 1.0
+        return "高置信(多维交叉核对)", 1.0
     if is_stats:
         return "高置信(全量统计)", 0.95
     trunc = gate.get("truncated") or []
@@ -113,7 +113,7 @@ def _detail_conf(sample_n: int, gate: Mapping[str, Any], *, is_stats: bool = Fal
         return f"中置信(样本{sample_n}条)", 0.85
     if trunc and sample_n > 0:
         lbl, f, t = trunc[0]
-        return f"样本观察({f}/{t}条，建议--max-pages 5)", 0.68
+        return f"样本观察({f}/{t}条，可扩样复核)", 0.68
     if sample_n > 0:
         return f"样本观察(样本{sample_n}条)", 0.72
     return "线索观察(待补采)", 0.60
@@ -216,7 +216,7 @@ def _apply_conclusions(
             extra_bits.append(consolidated_limit_note)
         if gate["small_truncated"]:
             lbl, f, t = gate["truncated"][0]
-            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计请使用 --max-pages 5 或更高预算。"
+            gate_txt = f"采样边界提示：{lbl}当前仅采集 {f}/{t} 条，明细级规律标注为「样本观察」，如需全量统计可扩大分页采样范围复核。"
             if "采样边界提示" not in str(caliber.get("limit") or ""):
                 extra_bits.append(gate_txt)
         if extra_bits:
@@ -237,11 +237,16 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     # 1. Calibrated job-family posture & pay quartiles
     if pos_n > 0:
         conf, cs = _detail_conf(pos_n, gate)
+        act_txt = (
+            "结合岗位族成本模型与历史扩编趋势评估人力投入重心"
+            if pos_n >= 30
+            else "结合岗位族成本模型与历史扩编趋势评估人力投入重心，当前样本不足 30 岗时建议扩大样本覆盖范围复核"
+        )
         out.append(_mk(
-            "核心发现", conf, cs, "L3岗位族结构与薪酬分位",
+            "核心发现", conf, cs, "岗位族结构与薪酬分位",
             f"样本 {pos_n} 岗呈「{fk.get('hiring_posture', '-')}」：研发技术 {fk.get('rd_share_pct', '-')}、销售市场 {fk.get('sales_share_pct', '-')}；月薪中位数 {fk.get('median_monthly_pay', '-')}（P90 达 {fk.get('p90_monthly_pay', '-')}）",
             f"{f.get('sample_confidence', '-')}；主力城市 {fk.get('top_city_focus', '-')}",
-            "结合 Excel 岗位族成本模型与历史扩编趋势评估人力投入重心，样本不足30岗时建议 --max-pages 5 扩样",
+            act_txt,
         ))
 
     # 2. City salary premium benchmark
@@ -252,7 +257,7 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
         if hi["city"] != lo["city"]:
             conf, cs = _detail_conf(pos_n, gate)
             out.append(_mk(
-                "核心发现", conf, cs, "L3城市薪酬溢价与基地分工",
+                "核心发现", conf, cs, "城市薪酬溢价与基地分工",
                 f"城市薪酬梯度显著：{hi['city']} 中位 {hi['median_pay']}（{hi['premium_vs_company']}，{hi['positioning']}） vs {lo['city']} 中位 {lo['median_pay']}（{lo['premium_vs_company']}，{lo['positioning']}）",
                 f"对比 {len(cbm)} 个有薪资样本的在招城市",
                 "按高薪研发中心与低成本交付基地分层评估企业用工成本结构与区域扩张意图",
@@ -262,7 +267,7 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     for chk in (f.get("l4_cross_checks") or []):
         conf, cs = _detail_conf(pos_n, gate, is_l4=True)
         out.append(_mk(
-            str(chk.get("severity") or "提示参考"), conf, cs, f"L4{chk.get('dimension', '跨源校验')}",
+            str(chk.get("severity") or "提示参考"), conf, cs, f"{chk.get('dimension', '关联核对')}",
             str(chk.get("signal") or "-"),
             str(chk.get("note") or "-"),
             "重点核查劳动争议案由与核心技术岗流失情况" if "劳资" in str(chk.get("dimension") or "") else "结合有效发明专利与研发招录占比评估持续创新投入",

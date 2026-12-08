@@ -94,7 +94,7 @@ def build_recruitment_forensics(
     sample_confidence = (
         f"中置信（已解析 {len(mids)}/{total_pos} 岗）"
         if len(mids) >= 30
-        else f"低置信·样本观察（仅解析 {len(mids)}/{total_pos} 岗，建议 --max-pages 5 扩样）"
+        else f"低置信·样本观察（仅解析 {len(mids)}/{total_pos} 岗，建议扩大样本覆盖范围）"
     )
     ss_latest = ss_info.get("latest_count")
     hiring_velocity_note = (
@@ -147,7 +147,7 @@ def build_recruitment_forensics(
     return {
         "deep_probe_enabled": bool(deep_probe_enabled),
         "dry_run": bool(dry_run),
-        "methodology": "L3 精准岗位族拆分、薪酬分位（P25/中位/P75/P90）、城市薪酬溢价对标与社保口径核验" + (" + L4 因果对齐的劳资争议与专利匹配校验。" if deep_probe_enabled else "。"),
+        "methodology": "岗位族拆分、薪酬分位（P25/中位/P75/P90）、城市薪酬溢价对标与社保口径核验" + ("，并叠加劳资争议与专利研发关联核对。" if deep_probe_enabled else "。"),
         "sample_confidence": sample_confidence,
         "hiring_velocity_note": hiring_velocity_note,
         "city_salary_benchmark": city_salary_benchmark,

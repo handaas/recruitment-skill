@@ -250,9 +250,9 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
     )
     deep_on = bool(forensics.get("deep_probe_enabled", deep_on))
     fkpis = forensics.get("summary_kpis") or {}
-    ws_f = wb.create_sheet("组织结构与跨源核验" if deep_on else "组织岗位结构与薪资分位")
+    ws_f = wb.create_sheet("组织结构与合规核对" if deep_on else "组织岗位结构与薪资分位")
     ws_f.views.sheetView[0].showGridLines = True
-    ws_f["A1"] = f"{enterprise} — 招聘战略姿态、薪资分位" + ("及跨风险/专利核验" if deep_on else "（L3）")
+    ws_f["A1"] = f"{enterprise} — 招聘战略姿态、薪资分位" + ("及劳资/专利关联核对" if deep_on else "")
     ws_f["A1"].font = _TITLE_FONT
     ws_f.merge_cells("A1:D1")
     for c, h in enumerate(["核心结构指标", "观测值", "对比指标", "观测值"], 1):
@@ -280,7 +280,7 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         next_r = next_r + len(city_bm) + 3
     if deep_on and forensics.get("l4_cross_checks"):
         lr = next_r
-        for c, h in enumerate(["跨源核验维度（L4）", "关注级", "客观交叉信号", "研判备注"], 1):
+        for c, h in enumerate(["关联核对维度", "关注级", "客观交叉信号", "研判备注"], 1):
             ws_f.cell(row=lr, column=c, value=h)
         for idx, chk in enumerate(forensics["l4_cross_checks"], start=lr + 1):
             for c, v in enumerate([chk["dimension"], chk["severity"], chk["signal"], chk["note"]], 1):
