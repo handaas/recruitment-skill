@@ -17,12 +17,20 @@ DOMAIN_REF_BASIS = '公开招聘平台岗位发布明细、企业招聘画像统
 BRIEF_PREFIX = '用工态势速报'
 LAYOUT_MODE = 'standard'
 
-DOMAIN_GLOSSARY: List[Tuple[str, str]] = [('样本显性月度/年度预算', '基于本次展示在招岗位标明薪资区间推算的显性人力支出区间，反映当期招聘投入强度，不等同于企业全员薪酬总额。'), ('5 大岗位族精准分类', '采用词边界规则将岗位划分为研发与技术、销售与市场、制造与供应链、职能与运营、服务与支持，避免跨词误判。'), ('城市薪酬中枢与溢价', '对比各主要招聘城市的岗位月薪中位数与全样本均值差异，刻画核心研发基地与区域分支的人才定价策略。'), ('社保参保人数口径', '取自企业工商年报最新公示的养老/医疗等参保人数，为官方存量人数锚点（年报披露通常滞后约半年）。'), ('因果劳资定级', '严格限定仅依据劳动争议/劳务合同纠纷案由评定劳资风险等级，不将一般商事纠纷误算为用工风险。'), ('招聘节奏与商业态势', '研发/产线岗扩招通常领先产能与新品投放 3–9 个月，可作为业务扩张或收缩的前置观察信号。')]
+DOMAIN_GLOSSARY: List[Tuple[str, str]] = [
+    ("样本招聘预算", "按本次样本有薪酬披露的在招岗位及对应人数估算，覆盖的岗位与计算方法见口径说明。"),
+    ("岗位类别", "按公开岗位名称和描述归类为研发与技术、销售与市场、制造与供应链、职能与运营、服务与支持。"),
+    ("城市月薪差异", "比较各城市与全样本的月薪中位数。差异也可能受岗位类别和职级构成影响。"),
+    ("社保参保人数", "采用公开年报披露的年度参保人数。应结合对应年度及登记主体理解。"),
+    ("劳动争议记录", "根据公开案由识别劳动争议或劳务合同纠纷。未披露案由的案件单独核实。"),
+    ("招聘记录日期", "以岗位公布和更新时间区分不同批次招聘记录。"),
+]
+
 
 _LEGACY_COPY_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
     (
         "明细含未完整采集的来源，数量与范围详见查询口径；不能据此推断总体。",
-        "明细部分展示按分页范围获取的近期核心样本，具体覆盖条数与统计口径详见「口径与边界」。",
+        "明细选自本次查阅的记录，具体条数和统计范围见“口径与边界”。",
     ),
     ("；不能据此推断总体。", "。"),
     ("不能据此推断总体。", ""),
@@ -92,9 +100,9 @@ _SKILL_META_PATTERNS = (
     (re.compile(r"本\s*Skill\s*绝不", re.I), "本报告不"),
     (re.compile(r"，?如需可联动专项\s*Skill", re.I), "，可按需开展专项核查"),
     (re.compile(r"[，,]?\s*建议\s*--max-pages\s*\d+\s*扩样", re.I), "，建议扩大样本覆盖范围"),
-    (re.compile(r"[，,]?\s*建议(?:扩大[^\n，。；]{0,10}至)?\s*--max-pages\s*\d+", re.I), "，建议扩大分页采样范围"),
+    (re.compile(r"[，,]?\s*建议(?:扩大[^\n，。；]{0,10}至)?\s*--max-pages\s*\d+", re.I), "，建议按需补充核验"),
     (re.compile(r"[（(]--max-pages\s*\d+[）)]", re.I), ""),
-    (re.compile(r"(?:可提高|请使用|可通过)\s*--max-pages(?:\s*\d+|\s*参数)?(?:\s*或更高预算)?(?:\s*扩展)?", re.I), "可扩大分页采样范围"),
+    (re.compile(r"(?:可提高|请使用|可通过)\s*--max-pages(?:\s*\d+|\s*参数)?(?:\s*或更高预算)?(?:\s*扩展)?", re.I), "可按需补充核验"),
     (re.compile(r"--max-pages(?:\s*\d+)?", re.I), "分页采样范围"),
     (re.compile(r"（(?:招投标市场关键词检索模式|企业主体全维度分析模式)）"), ""),
 )
@@ -258,7 +266,7 @@ def _extract_exec_cards(payload: Mapping[str, Any]) -> List[Dict[str, str]]:
         ano_c = hyg.get("anomaly_count") or len(hyg.get("anomalies") or [])
         h_body = str(hyg.get("summary_text") or "").strip()
         if not h_body:
-            h_body = f"本次共核查原始记录 {raw_c} 条，清洗可用 {cln_c} 条，去重 {ded_c} 条，标记异常/风险字段 {ano_c} 处，已按统一口径完成数据预处理。"
+            h_body = f"原始记录 {raw_c} 条，其中重复记录 {ded_c} 条。整理后可用 {cln_c} 条，另有 {ano_c} 处需核实。"
         cards.append({"tone": "accent", "tag": "数据核查结论", "title": "数据清洁度与异常处置", "body": h_body})
 
     return cards[:4]
@@ -279,13 +287,24 @@ def _extract_caliber(payload: Mapping[str, Any]) -> Dict[str, Any]:
         scope = f"分析对象为「{target}」；{scope}"
 
     pag = ds.get("pagination")
+    position_sample = False
     if isinstance(pag, Mapping) and pag:
         pag_bits = []
         for k, v in list(pag.items())[:4]:
             if isinstance(v, Mapping):
                 got = v.get("rows_scanned") or v.get("fetched") or 0
                 tot = v.get("upstream_total") or v.get("total")
-                pag_bits.append(f"{k}（当前 {got} 条 / 公开记录总量 {tot if tot is not None else '-'} 条）")
+                page_scope = ""
+                sampled = v.get("sampled_pages") if v.get("collection_mode") == "stratified_page_position" else None
+                if sampled:
+                    position_sample = True
+                    page_scope = "，按结果位置抽取第 " + "、".join(map(str, sampled)) + " 页"
+                    if outside := v.get("outside_window_rows"):
+                        page_scope += f"，窗口外另有 {outside:,} 条未纳入取样"
+                    dates = v.get("matched_date_range") or v.get("observed_publication_dates") or {}
+                    if dates.get("start") and dates.get("end"):
+                        page_scope += f"，样本发布日期跨度 {dates['start']} 至 {dates['end']}"
+                pag_bits.append(f"{k}（当前 {got} 条 / 公开记录总量 {tot if tot is not None else '-'} 条{page_scope}）")
         if pag_bits:
             scope = scope.rstrip("。") + "；明细覆盖：" + "、".join(pag_bits) + "。"
 
@@ -294,17 +313,19 @@ def _extract_caliber(payload: Mapping[str, Any]) -> Dict[str, Any]:
         ref = DOMAIN_REF_BASIS
 
     attn_points = [
-        "公开性边界：本交付物基于公开可查的权威登记、公示与统计平台数据形成，未公开的线下协议、内部台账及涉密记录不在覆盖范围内，公开渠道亦存在一定更新时滞。",
-        "统计口径分层：全量历史统计/聚合维度与本次分页抽样明细分层呈现，阅读时请按「全量趋势看总体、近期样本看特征」对照使用；如需扩展明细深度，可按需扩大分页采样范围。",
-        "数值与空值口径：比例、金额与持股数值均保留接口原始精度；“-”代表公开渠道未披露该字段，“0”代表经核查确认的真实零值。",
-        "适用场景：报告结论与关联线索服务于商业研判、尽调初筛与合规排查，涉及重大授信、签约或合规事项请结合原件凭证与现场核查进一步确认。",
+        "资料范围：报告采用公开登记、公告和统计资料。未公开的协议及内部台账不在本次查阅范围内，部分公示可能晚于实际变更。",
+        "统计范围：汇总数字按来源公布的范围列示。明细只反映本次查阅的记录，条数可能少于汇总数。",
+        "数字说明：比例和金额保留原披露精度。“-”表示缺少该项数据，“0”表示已知数值为零。",
+        "使用建议：签约或授信前，请核对相关凭证原件及最新变更情况。",
     ]
+    if position_sample:
+        attn_points[1] = "发布日期跨度为样本中最早和最晚的日期，中间时段可能缺少记录。薪酬和岗位分布按实际取得的样本计算。"
     return {
         "target": target,
         "data_scope": scope,
         "reference_basis": ref,
         "attention_points": attn_points,
-        "attention_text": " ".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
+        "attention_text": "\n".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
     }
 
 
@@ -535,6 +556,11 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
         f'<div class="bv-attn-item"><span class="bv-attn-num">{i:02d}</span><span>{highlight_conclusion_html(pt)}</span></div>'
         for i, pt in enumerate(cal["attention_points"], start=1)
     )
+    attn_block_html = (
+        '<div class="bv-cal-attn"><div class="bv-cal-k">需要注意的点</div>'
+        f'<div class="bv-attn-grid">{attn_cards}</div></div>'
+        if attn_cards else ''
+    )
     cal_html = (
         '<section class="v2-sec" id="v2-caliber">'
         '<div class="bv-sec-head"><div>'
@@ -546,7 +572,7 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
         f'<div class="bv-cal-box"><div class="bv-cal-k">数据范围</div><div class="bv-cal-v">{highlight_conclusion_html(cal["data_scope"])}</div></div>'
         f'<div class="bv-cal-box ref"><div class="bv-cal-k">参考依据</div><div class="bv-cal-v">{highlight_conclusion_html(cal["reference_basis"])}</div></div>'
         '</div>'
-        f'<div class="bv-cal-attn"><div class="bv-cal-k">需要注意的点</div><div class="bv-attn-grid">{attn_cards}</div></div>'
+        f'{attn_block_html}'
         '</div></section>'
     )
 
@@ -594,6 +620,81 @@ def _render_top_v2_blocks(payload: Mapping[str, Any]) -> Tuple[str, str]:
     return exec_html + cal_html + issues_html, bottom_html
 
 
+
+def _extract_or_compute_risk_dual(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Read precomputed payload['risk_dual_track'] or auto-derive Current vs Historical risk split from core_analysis."""
+    existing = payload.get("risk_dual_track")
+    if isinstance(existing, Mapping) and (existing.get("current_items") or existing.get("historical_items")):
+        return dict(existing)
+    try:
+        import risk_time_split as _rts
+    except Exception:
+        try:
+            from scripts import risk_time_split as _rts  # type: ignore
+        except Exception:
+            return {}
+    ca = payload.get("core_analysis") if isinstance(payload.get("core_analysis"), Mapping) else {}
+    raw_src = payload.get("raw_risk") if isinstance(payload.get("raw_risk"), Mapping) else {}
+    def _pick(*keys: str) -> Any:
+        for src in (raw_src, ca, payload):
+            if not isinstance(src, Mapping):
+                continue
+            for k in keys:
+                v = src.get(k)
+                if v:
+                    return v
+        return None
+    dual = _rts.analyze_risk_bundle_dual(
+        litigation_profile=_pick("litigation_risk_profile", "litigation", "risk_litigation", "司法涉诉概况", "litigation_raw"),
+        penalties=_pick("penalties", "risk_penalties", "punishments", "行政处罚", "penalties_raw"),
+        anomalies=_pick("business_anomalies", "anomalies", "risk_anomalies", "经营异常", "anomalies_raw"),
+        serious_violations=_pick("serious_violations", "risk_serious_violations", "严重违法"),
+        consumption_restrictions=_pick("consumption_restrictions", "risk_restrictions", "限制高消费"),
+        tax_arrears=_pick("tax_arrears", "risk_tax_arrears", "欠税公告"),
+        court_hearings=_pick("court_hearings", "risk_hearings", "开庭公告"),
+        court_announcements=_pick("court_announcements", "法院公告"),
+        bankruptcy=_pick("bankruptcy", "破产重整"),
+        chattel_mortgage=_pick("chattel_mortgage", "risk_mortgage", "动产抵押"),
+        ip_pledge=_pick("ip_pledge", "intellectual_property_pledge", "知识产权质押"),
+    )
+    if dual.get("current_items") or dual.get("historical_items"):
+        return dual
+    return {}
+
+
+def _render_risk_dual_section_html(payload: Mapping[str, Any]) -> str:
+    dual = _extract_or_compute_risk_dual(payload)
+    if not dual:
+        return ""
+    try:
+        import risk_time_split as _rts
+    except Exception:
+        try:
+            from scripts import risk_time_split as _rts  # type: ignore
+        except Exception:
+            return ""
+    inner = _rts.render_risk_dual_track_html(dual)
+    if not inner:
+        return ""
+    return (
+        '<section class="v2-sec" id="v2-risk-dual">'
+        '<div class="bv-sec-head"><div>'
+        '<div class="bv-sec-title-row"><span class="bv-sec-num">03</span><h2 class="bv-sec-h2">风险时效分层（当前存续 / 近12月 vs 历史已结）</h2></div>'
+        '<p class="bv-sec-sub">严格区分当前仍在列/近12个月新增实质风险与12个月前/已移出历史风险，避免历史陈案掩盖当前真实经营与履约状态。</p>'
+        '</div><span class="v2-badge">当前与历史记录</span></div>'
+        f'{inner}'
+        '</section>'
+    )
+
+
+
+def _apply_flow_safe(_d: str, _payload: Mapping[str, Any]) -> str:
+    try:
+        from report_layout_flow import apply_institutional_html_flow as _af
+        return _af(_d, _payload, fallback_glossary=DOMAIN_GLOSSARY)
+    except Exception:
+        return _d
+
 def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
     """Upgrade domain HTML into a V2 Flagship Dual-Mode HTML (Interactive + A4 Print/PDF)."""
     def _sanitize_html_visible(src: str) -> str:
@@ -602,16 +703,21 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
             parts[i] = sanitize_scope_copy(parts[i])
         return "".join(parts)
     doc = _sanitize_html_visible(raw_html)
-    if 'id="v2-exec"' in doc:
-        return doc
+    if 'id="v2-exec"' in doc or 'id="sec-exec"' in doc:
+        return _apply_flow_safe(doc, payload)
 
     top_blocks, bottom_blocks = _render_top_v2_blocks(payload)
+    _rd_html = _render_risk_dual_section_html(payload)
+    if _rd_html and 'id="v2-risk-dual"' not in doc:
+        top_blocks = top_blocks + _rd_html
+    _rd_nav = '<a class="v2-qlink" href="#v2-risk-dual">风险时效分层</a>' if _rd_html else ''
     quicknav = (
         '<nav class="v2-quicknav" aria-label="板块直达"><div class="v2-quicknav-in">'
         '<span style="font-size:11.5px;font-weight:700;color:var(--muted,#64748b);">板块直达：</span>'
         '<a class="v2-qlink" href="#v2-exec">核心决策研判</a>'
         '<a class="v2-qlink" href="#v2-caliber">口径与边界</a>'
         '<a class="v2-qlink" href="#v2-issues">数据问题与处理</a>'
+        f'{_rd_nav}'
         '<a class="v2-qlink" href="#v2-domain">专业分析看板</a>'
         '<a class="v2-qlink" href="#v2-glossary">术语注释</a>'
         '</div></nav>'
@@ -633,7 +739,7 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
             doc = doc[:idx] + v2_bundle + "\n" + doc[idx:]
         elif "</body>" in doc:
             doc = doc.replace("</body>", v2_bundle + "\n</body>", 1)
-        return doc
+        return _apply_flow_safe(doc, payload)
 
     m_main = re.search(r"<(?:main|div)\s+[^>]*class=[\"'][^\"']*wrap[^\"']*[\"'][^>]*>", doc)
     if m_main:
@@ -656,7 +762,12 @@ def enhance_flagship_html(raw_html: str, payload: Mapping[str, Any]) -> str:
         if "</body>" in doc:
             doc = doc.replace("</body>", wrapped_bot + "\n</body>", 1)
 
-    return doc
+    try:
+        from report_layout_flow import apply_institutional_html_flow as _apply_flow
+        doc = _apply_flow(doc, payload, fallback_glossary=DOMAIN_GLOSSARY)
+    except Exception:
+        pass
+    return _apply_flow_safe(doc, payload)
 
 
 def render_domain_brief_md(payload: Mapping[str, Any]) -> str:
@@ -683,9 +794,22 @@ def render_domain_brief_md(payload: Mapping[str, Any]) -> str:
         "",
         f"- **数据范围**：{highlight_conclusion_markdown(cal['data_scope'])}",
         f"- **参考依据**：{cal['reference_basis']}",
-        f"- **需要注意的点**：{cal['attention_text']}",
+        *([f"- **需要注意的点**：{cal['attention_text']}"] if cal.get("attention_text") and str(cal.get("attention_text")).strip() not in ("", "-", "无", "暂无") else []),
         "",
     ])
+
+    _dual = _extract_or_compute_risk_dual(payload)
+    if _dual:
+        lines.extend(["## 风险时效分层（当前存续/近12月 vs 历史已结）", "", f"- **综合研判**：{_dual.get('verdict', '-')}（时间切分点：{_dual.get('cutoff_date', '-')}）"])
+        _cur = _dual.get("current_items") or []
+        _hist = _dual.get("historical_items") or []
+        if _cur:
+            lines.append("- **当前存续 / 近12个月新增风险**：" + "；".join(str(x.get("label") or "") for x in _cur[:6]))
+        else:
+            lines.append("- **当前存续 / 近12个月新增风险**：未检出当前在列或近12个月新增实质风险")
+        if _hist:
+            lines.append("- **历史已结 / 12个月前风险**：" + "；".join(str(x.get("label") or "") for x in _hist[:6]))
+        lines.append("")
 
     if metrics:
         lines.extend(["## 三、核心量化指标一览", "", "| 指标 | 数值 | 口径说明 |", "| --- | --- | --- |"])
@@ -724,13 +848,19 @@ def cockpit_html_to_pdf(html_str: str, pdf_path: pathlib.Path) -> pathlib.Path:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(channel="chrome", headless=True)
-            except Exception:
+            browser = None
+            for _lkw in ({"headless": True}, {"channel": "chrome", "headless": True}, {"channel": "msedge", "headless": True}):
+                try:
+                    browser = p.chromium.launch(**_lkw)
+                    break
+                except Exception:
+                    continue
+            if browser is None:
                 browser = p.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1240, "height": 900})
             page.goto(f"file://{tmp_path.resolve()}", wait_until="load")
             page.wait_for_timeout(450)
+            page.evaluate("document.querySelectorAll('details.v2-appendix-details').forEach(function(d){ d.open = true; })")
             page.pdf(
                 path=str(pdf_path),
                 format="A4",

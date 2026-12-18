@@ -31,6 +31,9 @@ _PROTECTED_PHRASES = (
 )
 
 _PROTECTED_FEATURES = (
+    "近三月招聘汇总",
+    "学历要求样本",
+    "工作年限样本",
     "司法记录核验",
     "关联投资与司法暴露",
     "扩张活动与司法暴露",
@@ -185,7 +188,7 @@ def _apply_conclusions(
     new_exec = gap_lines + [c["summary_line"] for c in top[:5]]
     report["executive_summary"] = list(dict.fromkeys(new_exec))
 
-    # 2. Wire insights: prepend actionable forensic insights + retain protected compliance insights
+    # 2. Prepend actionable findings while retaining evidence and scope for requested dimensions.
     old_insights = [x for x in (report.get("insights") or []) if isinstance(x, Mapping)]
     protected: List[Dict[str, Any]] = []
     other_informative: List[Dict[str, Any]] = []
@@ -266,11 +269,17 @@ def _extract_findings(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
     # 3. L4 causal labor-dispute & patent intensity cross-checks
     for chk in (f.get("l4_cross_checks") or []):
         conf, cs = _detail_conf(pos_n, gate, is_l4=True)
+        dim_s = str(chk.get("dimension") or "关联核对")
+        act = (
+            "重点核查近12个月新增涉诉与劳动争议案由，同时与历史已结记录分轨研判"
+            if any(k in dim_s for k in ("劳资", "司法", "合规"))
+            else "结合有效发明专利与研发招录占比评估持续创新投入"
+        )
         out.append(_mk(
-            str(chk.get("severity") or "提示参考"), conf, cs, f"{chk.get('dimension', '关联核对')}",
+            str(chk.get("severity") or "提示参考"), conf, cs, dim_s,
             str(chk.get("signal") or "-"),
             str(chk.get("note") or "-"),
-            "重点核查劳动争议案由与核心技术岗流失情况" if "劳资" in str(chk.get("dimension") or "") else "结合有效发明专利与研发招录占比评估持续创新投入",
+            act,
         ))
     return out
 

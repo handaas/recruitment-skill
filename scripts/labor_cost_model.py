@@ -224,30 +224,72 @@ def parse_salary_band(raw: Any) -> Dict[str, Any]:
     }
 
 
+def _parse_int_opt(val: Any) -> Optional[int]:
+    if val in (None, "", "-") or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    s = str(val).strip().replace(",", "")
+    if re.fullmatch(r"\d+", s):
+        return int(s)
+    return None
+
+
+def _is_undisclosed_label(val: Any) -> bool:
+    s = str(val or "").strip()
+    return any(tok in s for tok in ("不公示", "未公示", "未披露", "未公开"))
+
+
 def _extract_social_security(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, Mapping) or not raw or raw.get("_error"):
-        return {"available": False, "note": "未查询或公开年报暂未披露社保信息"}
+        return {"available": False, "note": "未查询或公开年报暂未披露社保信息", "arrears_flag": False, "arrears_display": "-"}
     # Accept either raw API dict or list inside data
     rec = raw.get("data") if isinstance(raw.get("data"), Mapping) else raw
     if not isinstance(rec, Mapping) or not any(
         rec.get(k) not in (None, "", "-")
         for k in ("year", "oldAgeInsuranceNum", "medicalInsuranceNum", "unemploymentInsuranceNum", "employmentInjuryInsuranceNum", "maternityInsuranceNum")
     ):
-        return {"available": False, "note": "企业年报未披露或未选择公布社保参保数据"}
+        return {"available": False, "note": "企业年报未披露或未选择公布社保参保数据", "arrears_flag": False, "arrears_display": "-"}
+
+    arrears_keys = (
+        "oldAgeInsuranceArrears", "medicalInsuranceArrears", "unemploymentInsuranceArrears",
+        "employmentInjuryInsuranceArrears", "maternityInsuranceArrears",
+    )
+    arrears_vals = [str(rec.get(k) or "").strip() for k in arrears_keys if rec.get(k) not in (None, "", "-")]
+    zero_tokens = {"0", "0.0", "0.00", "0元", "0万元", "0.00万元", "无", "无欠缴"}
+    has_undisclosed_arrears = bool(arrears_vals) and all(_is_undisclosed_label(v) for v in arrears_vals)
+    real_arrears = [
+        v for v in arrears_vals
+        if v not in zero_tokens and not _is_undisclosed_label(v)
+    ]
+    arrears_flag = bool(real_arrears)
+    if arrears_flag:
+        arrears_display = "存在欠缴（需核验）"
+    elif has_undisclosed_arrears:
+        arrears_display = "企业选择不公示"
+    elif arrears_vals:
+        arrears_display = "无欠缴"
+    else:
+        arrears_display = "-"
+
+    old_age_int = _parse_int_opt(rec.get("oldAgeInsuranceNum"))
+    base_raw = rec.get("oldAgeInsuranceBase")
+    base_display = "企业选择不公示" if _is_undisclosed_label(base_raw) else (str(base_raw).strip() if base_raw not in (None, "") else "-")
     return {
         "available": True,
         "year": str(rec.get("year") or "-"),
         "old_age_num": rec.get("oldAgeInsuranceNum"),
+        "old_age_num_int": old_age_int,
+        "latest_count": old_age_int,
         "medical_num": rec.get("medicalInsuranceNum"),
         "unemployment_num": rec.get("unemploymentInsuranceNum"),
         "injury_num": rec.get("employmentInjuryInsuranceNum"),
         "maternity_num": rec.get("maternityInsuranceNum"),
-        "old_age_base": rec.get("oldAgeInsuranceBase"),
-        "medical_base": rec.get("medicalInsuranceBase"),
-        "arrears_flag": any(
-            rec.get(k) not in (None, "", "-", 0, "0", "0万元", "0元", "无")
-            for k in ("oldAgeInsuranceArrears", "medicalInsuranceArrears", "unemploymentInsuranceArrears", "employmentInjuryInsuranceArrears", "maternityInsuranceArrears")
-        ),
+        "old_age_base": base_display,
+        "medical_base": "企业选择不公示" if _is_undisclosed_label(rec.get("medicalInsuranceBase")) else (rec.get("medicalInsuranceBase") or "-"),
+        "arrears_flag": arrears_flag,
+        "arrears_display": arrears_display,
+        "base_undisclosed": _is_undisclosed_label(base_raw),
         "raw": dict(rec),
     }
 
@@ -409,7 +451,7 @@ def build_labor_cost_model(
         })
     if ss_info.get("available"):
         signals.append({
-            "signal": f"工商年报社保参保底座（{ss_info['year']}年报）",
+            "signal": f"工商年报披露的参保情况（{ss_info['year']}年报）",
             "evidence": f"养老保险参保 {ss_info.get('old_age_num', '-')} 人、医疗保险 {ss_info.get('medical_num', '-')} 人",
             "interpretation": "年报社保反映历史上报参保底座，与当前在招岗位属于不同时点与口径，应分列对照。",
         })

@@ -9,6 +9,18 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple
 _SENTINELS = {"", "-", "—", "--", "null", "none", "n/a", "暂无", "无", "未知"}
 
 
+def job_city(row: Mapping[str, Any]) -> str:
+    values = [row.get(key) for key in ("城市", "工作城市", "recruitingCity", "city", "workCity")]
+    for key in ("workingAddress", "recruitingDistrict"):
+        address = row.get(key)
+        if isinstance(address, Mapping):
+            values.append(address.get("city"))
+    for value in values:
+        if isinstance(value, str) and value.strip().casefold() not in _SENTINELS | {"不限", "全国"}:
+            return value.strip()
+    return ""
+
+
 def norm_key(val: Any) -> str:
     if val in (None, ""):
         return ""
@@ -30,10 +42,14 @@ def clean_job_records(records: Sequence[Any]) -> Tuple[List[Dict[str, Any]], Dic
             continue
         raw_count += 1
         row = dict(raw)
-        title = str(row.get("职位名称") or row.get("jobTitle") or row.get("title") or "").strip()
-        city = str(row.get("工作城市") or row.get("city") or row.get("workCity") or "").strip()
-        pub = str(row.get("发布日期") or row.get("publishDate") or row.get("date") or "").strip()
-        sal = str(row.get("薪资") or row.get("原始薪酬") or row.get("salary") or "").strip()
+        title = str(row.get("职位名称") or row.get("职位") or row.get("recruitingName") or row.get("jobTitle") or row.get("title") or "").strip()
+        city = job_city(row)
+        pub = str(row.get("发布日期") or row.get("recruitingPublishedTime") or row.get("publishDate") or row.get("date") or "").strip()
+        sal_obj = row.get("薪酬") or row.get("薪资") or row.get("原始薪酬") or row.get("workingSalary") or row.get("salary")
+        if isinstance(sal_obj, Mapping):
+            sal = f"{sal_obj.get('min', '')}-{sal_obj.get('max', '')} {sal_obj.get('coinType') or sal_obj.get('currency') or ''}".strip()
+        else:
+            sal = str(sal_obj or "").strip()
 
         sig = (norm_key(title), norm_key(city), norm_key(pub), norm_key(sal))
         if any(sig):

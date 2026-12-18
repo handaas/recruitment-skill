@@ -236,7 +236,7 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
             ("失业保险人数", ss.get("unemployment_num") if ss.get("available") and ss.get("unemployment_num") is not None else "-", "年报参保人数"),
             ("工伤保险人数", ss.get("injury_num") if ss.get("available") and ss.get("injury_num") is not None else "-", "年报参保人数"),
             ("生育保险人数", ss.get("maternity_num") if ss.get("available") and ss.get("maternity_num") is not None else "-", "年报参保人数"),
-            ("是否存在公开社保欠缴提示", "是（需核验）" if ss.get("arrears_flag") else ("否" if ss.get("available") else "-"), "依据年报欠缴字段原值判断"),
+            ("是否存在公开社保欠缴提示", ss.get("arrears_display") or ("存在欠缴（需核验）" if ss.get("arrears_flag") else ("无欠缴" if ss.get("available") else "-")), "依据年报欠缴字段原值判断；若为「企业选择不公示」按未公示如实列示"),
         ]
         for idx, brow in enumerate(base_rows, start=3):
             for c, v in enumerate(brow, 1):
@@ -252,16 +252,16 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
     fkpis = forensics.get("summary_kpis") or {}
     ws_f = wb.create_sheet("组织结构与合规核对" if deep_on else "组织岗位结构与薪资分位")
     ws_f.views.sheetView[0].showGridLines = True
-    ws_f["A1"] = f"{enterprise} — 招聘战略姿态、薪资分位" + ("及劳资/专利关联核对" if deep_on else "")
+    ws_f["A1"] = f"{enterprise} — 招聘岗位结构与薪资分位" + ("及劳资/专利关联核对" if deep_on else "")
     ws_f["A1"].font = _TITLE_FONT
     ws_f.merge_cells("A1:D1")
     for c, h in enumerate(["核心结构指标", "观测值", "对比指标", "观测值"], 1):
         ws_f.cell(row=3, column=c, value=h)
     f_rows = [
         ("研发/技术岗占比", fkpis.get("rd_share_pct", "-"), "商业化/销售岗占比", fkpis.get("sales_share_pct", "-")),
-        ("岗位结构姿态研判", fkpis.get("hiring_posture", "-"), "主力招聘城市占比", fkpis.get("top_city_focus", "-")),
+        ("招聘岗位结构", fkpis.get("hiring_posture", "-"), "主力招聘城市占比", fkpis.get("top_city_focus", "-")),
         ("样本月薪中位数 / P25-P75", f"{fkpis.get('median_monthly_pay', '-')} ({fkpis.get('p25_monthly_pay', '-')}~{fkpis.get('p75_monthly_pay', '-')})", "样本月薪P90高薪线", fkpis.get("p90_monthly_pay", "-")),
-        ("样本置信度门禁", forensics.get("sample_confidence", "-"), "社保与招聘体量对照", forensics.get("hiring_velocity_note", "-")),
+        ("样本充分程度", forensics.get("sample_confidence", "-"), "社保与招聘体量对照", forensics.get("hiring_velocity_note", "-")),
     ]
     for idx, frow in enumerate(f_rows, start=4):
         for c, v in enumerate(frow, 1):
@@ -286,6 +286,23 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
             for c, v in enumerate([chk["dimension"], chk["severity"], chk["signal"], chk["note"]], 1):
                 ws_f.cell(row=idx, column=c, value=v)
         _style_grid(ws_f, lr, lr + 1, lr + len(forensics["l4_cross_checks"]), {1: 26, 2: 14, 3: 44, 4: 44}, wrap_cols={3, 4}, center_cols={2})
+        next_r = lr + len(forensics["l4_cross_checks"]) + 3
+
+    dual = report.get("risk_dual_track") if isinstance(report.get("risk_dual_track"), Mapping) else {}
+    if dual and (dual.get("current_items") or dual.get("historical_items")):
+        dr = next_r
+        ws_f.cell(row=dr - 1, column=1, value=f"风险时效分层（切分点：{dual.get('cutoff_date', '-')} ｜ {dual.get('verdict', '-')}）").font = _SEC_FONT
+        for c, h in enumerate(["时效分层", "风险类别", "条目数", "客观描述与最新日期"], 1):
+            ws_f.cell(row=dr, column=c, value=h)
+        d_rows = []
+        for it in (dual.get("current_items") or []):
+            d_rows.append(("当前存续 / 近12个月新增", it.get("category", "-"), it.get("count", 0), it.get("label", "-")))
+        for it in (dual.get("historical_items") or []):
+            d_rows.append(("历史已结 / 12个月前", it.get("category", "-"), it.get("count", 0), it.get("label", "-")))
+        for idx, drow in enumerate(d_rows, start=dr + 1):
+            for c, v in enumerate(drow, 1):
+                ws_f.cell(row=idx, column=c, value=v)
+        _style_grid(ws_f, dr, dr + 1, dr + len(d_rows), {1: 24, 2: 22, 3: 12, 4: 54}, wrap_cols={4}, center_cols={1, 3})
 
     # Sheet 5: 在招岗位薪酬原始明细
     ws5 = wb.create_sheet("在招岗位薪酬原始明细")

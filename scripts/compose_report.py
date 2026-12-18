@@ -28,20 +28,17 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 def render_html(payload): return ''
 def render_markdown(payload): return ''
 def html_to_pdf(h, p): return None
-# V2 compatibility guard: legacy V1 report.html/report.md renderer removed.
-def render_html(payload): return ''
-def render_markdown(payload): return ''
-def html_to_pdf(h, p): return None
 
 
 
+from common import billing_unconfirmed
 from common import REPORT_BANNER, REPORT_TYPE, call_tool_once, collect_detail_pages, json_dumps, load_json_file, paid_call_scope, print_json
 import mcp_client
 def prepare_draft(payload): return payload
 
 from benefits import benefit_sections, organize_benefits
 from labor_cost_model import build_labor_cost_model
-from recruitment_hygiene import clean_job_records
+from recruitment_hygiene import clean_job_records, job_city
 from recruitment_cross_probe import probe_recruitment_cross
 from recruitment_forensics import build_recruitment_forensics
 from recruitment_conclusions import synthesize_recruitment_conclusions
@@ -106,16 +103,13 @@ def _safe_filename(name: str) -> str:
 
 
 def generate_deliverables(payload: Dict[str, Any], out_dir: pathlib.Path) -> List[Dict[str, str]]:
-    """Produce domain-native Excel & cockpit HTML deliverables without altering report.html."""
+    """Produce domain-native cockpit HTML deliverable (V3: Excel/MD/PDF retired for recruitment-skill)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     subject = payload.get("subject") or {}
     safe_name = _safe_filename(str(subject.get("enterprise") or subject.get("match_raw") or "目标企业"))
-    xlsx_path = out_dir / f"用工成本测算与薪酬结构_{safe_name}.xlsx"
     cockpit_path = out_dir / f"用工成本与商业态势驾驶舱_{safe_name}.html"
-    build_labor_cost_workbook(payload, xlsx_path)
     cockpit_path.write_text(render_labor_cockpit_html(payload, VENDOR_ECHARTS_PATH), encoding="utf-8")
     deliverables = [
-        {"kind": "xlsx", "title": "用工成本测算与薪酬结构工作簿", "path": str(xlsx_path)},
         {"kind": "cockpit_html", "title": "用工成本与商业态势交互驾驶舱", "path": str(cockpit_path)},
     ]
     payload["deliverables"] = deliverables
@@ -151,13 +145,17 @@ def _set_page_scope(plan: Dict[str, Any], page_size: int, sample_size: Optional[
     automatic = max_pages is None
     filtered = any(plan.get(key) for key in ("city", "job_keyword", "date_start", "date_end"))
     if automatic:
-        max_pages = max(1, (target + page_size - 1) // page_size) if target is not None and not filtered else 1
+        if target is not None and not filtered:
+            max_pages = max(1, (target + page_size - 1) // page_size)
+        else:
+            max_pages = 6 if filtered or plan["topics"] == ["full"] else 1
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages 必须为正整数")
     plan.update(page_size=page_size, sample_size=target, max_pages=max_pages, pagination={},
                 collection_mode="sample" if target is not None else "coverage",
                 budget_basis="unfiltered_sample_target" if automatic and target is not None and not filtered
-                else "initial_page" if automatic else "explicit_page_limit")
+                else "initial_page" if automatic and max_pages == 1
+                else "planned_detail_budget" if automatic else "explicit_page_limit")
     goal = f"取得 {target} 条符合条件的记录" if target is not None else "按问题范围取得必要明细，不默认遍历全部历史记录"
     if any(t in plan["tools"] for t in (T_JOB_SEARCH, T_SALARY)) or (T_DEMAND in plan["tools"] and plan["view"] == "details"):
         plan.setdefault("collection_notes", []).append(f"付费明细采集计划：{goal}；单页 {page_size} 条、最多 {max_pages} 页。每次翻页均扣费，先按 total 计算数量，在既定调用预算内执行；页大小不是分析样本量。")
@@ -227,8 +225,8 @@ def _question_dates(question: str) -> tuple[str, str, List[str]]:
 
 def _set_date_scope(plan: Dict[str, Any], date_start: str = "", date_end: str = "") -> None:
     paged = any(t in plan["tools"] for t in (T_JOB_SEARCH, T_SALARY)) or (T_DEMAND in plan["tools"] and plan["view"] == "details")
+    text = plan.get("intent_text", plan["question"])
     if not (date_start or date_end):
-        text = plan.get("intent_text", plan["question"])
         date_start, date_end, warnings = _question_dates(text)
         if paged:
             plan["warnings"].extend(warnings)
@@ -245,6 +243,11 @@ def _set_date_scope(plan: Dict[str, Any], date_start: str = "", date_end: str = 
     if date_start and date_end and date_start > date_end:
         raise ValueError("date_start 不能晚于 date_end")
     plan.update(date_start=date_start, date_end=date_end)
+    plan["historical_salary_sample"] = bool(
+        plan["topics"] == ["salary"] and not (date_start or date_end or plan["warnings"])
+        and re.search(r"全历史|全部历史|不限发布日期|不限时间", text)
+        and not re.search(r"当前|在招|最新|最近|近期|截至|截止|时点|季度|上半年|下半年|本月|本周|今年|去年|今天|昨天", text)
+    )
     if date_start or date_end:
         plan["warnings"].append(
             f"请求发布日期范围：{date_start or '不限起日'} 至 {date_end or '不限止日'}（含边界）。"
@@ -527,6 +530,9 @@ def _int(value: Any) -> Optional[int]:
 def _safe_call(tool: str, arguments: Dict[str, Any]) -> Any:
     try:
         result = call_tool_once(mcp_client.call_tool, tool, arguments)
+        pending = billing_unconfirmed(result)
+        if pending:
+            return pending
         if _is_api_error(result):
             return {"_error": "API错误"}
         return result
@@ -899,7 +905,7 @@ def build_core_analysis(trend: Any, profile: Any, demand_stats: Any, salary: Any
             continue
         row = {
             "职位": _text(item.get("recruitingName")) or "-",
-            "城市": _text(item.get("recruitingCity")) or "-",
+            "城市": job_city(item) or "-",
             "渠道": _text(item.get("recruitingSource")) or "-",
             "薪酬": _salary_text(item.get("workingSalary")) or "-",
             "发布日期": _text(item.get("recruitingPublishedTime")) or "-",
@@ -914,7 +920,7 @@ def build_core_analysis(trend: Any, profile: Any, demand_stats: Any, salary: Any
             continue
         row = {
             "职位名称": _text(item.get("recruitingName")) or "-",
-            "城市": _text(item.get("recruitingCity")) or "-",
+            "城市": job_city(item) or "-",
             "渠道": _text(item.get("recruitingSource")) or "-",
             "薪酬": _salary_text(item.get("workingSalary")) or "-",
             "发布日期": _text(item.get("recruitingPublishedTime")) or "-",
@@ -941,7 +947,7 @@ def build_core_analysis(trend: Any, profile: Any, demand_stats: Any, salary: Any
                 continue
             row = {
                 "职位名称": _text(item.get("recruitingName")) or "-",
-                "城市": _text(item.get("recruitingCity")) or "-",
+                "城市": job_city(item) or "-",
                 "渠道": _text(item.get("recruitingSource")) or "-",
                 "薪酬": _salary_text(item.get("workingSalary")) or "-",
                 "发布日期": _text(item.get("recruitingPublishedTime")) or "-",
@@ -1308,7 +1314,7 @@ def _assemble(subject: Mapping[str, Any], core: Mapping[str, Any], metrics: Sequ
     }
     if populated == 0:
         import sys
-        print("⚠️ 质量门禁警告: 所有核心分析维度均无数据", file=sys.stderr)
+        print("⚠️ 交付检查提示: 所有核心分析维度均无数据", file=sys.stderr)
     topics = plan.get("topics") or ["full"]
     title_suffix = "招聘大数据报告" if topics == ["full"] else "、".join(FOCUS_LABELS[t] for t in topics) + "分析报告"
     title = f"{subject.get('enterprise') or '目标企业'} {title_suffix}"
@@ -1354,7 +1360,7 @@ def _matches_row(row: Any, city: str, job_keyword: str, date_start: str = "", da
     if not isinstance(row, dict):
         return False
     city_term = city.casefold().removesuffix("市")
-    if city_term and city_term not in _text(row.get("recruitingCity")).casefold():
+    if city_term and city_term not in job_city(row).casefold():
         return False
     if job_keyword and job_keyword.casefold() not in _text(row.get("recruitingName")).casefold():
         return False
@@ -1408,12 +1414,40 @@ def _collect_pages(tool: str, args: Mapping[str, Any], plan: Dict[str, Any]) -> 
             matched_dates.append(published.isoformat())
         return matched
 
-    result = collect_detail_pages(
-        _safe_call, tool, dict(args), get_rows=_first_list, get_total=_safe_total,
-        is_error=_is_api_error, max_pages=plan["max_pages"],
-        sample_size=plan["sample_size"], matches=matches,
-    )
+    page_plan = None
+    position_window_rows = None
+    max_pages = plan["max_pages"]
+    job_strata = plan.get("job_strata")
+    if (tool == T_SALARY and plan.get("historical_salary_sample") and plan["sample_size"] is None
+            and not (plan["city"] or plan["job_keyword"])):
+        from recruitment_scenarios import SALARY_POSITION_ROWS, ordered_salary_page_plan
+
+        page_plan = ordered_salary_page_plan
+        position_window_rows = SALARY_POSITION_ROWS
+    if job_strata:
+        from recruitment_scenarios import collect_business_job_pages
+
+        result = collect_business_job_pages(
+            _safe_call, tool, dict(args), get_rows=_first_list, get_total=_safe_total,
+            is_error=_is_api_error, max_pages=max_pages, matches=matches,
+            position_bands=plan.get("job_position_bands"),
+        )
+    else:
+        result = collect_detail_pages(
+            _safe_call, tool, dict(args), get_rows=_first_list, get_total=_safe_total,
+            is_error=_is_api_error, max_pages=max_pages,
+            sample_size=plan["sample_size"], matches=matches,
+            continue_without_total=plan["sample_size"] is not None, page_plan=page_plan,
+            position_window_rows=position_window_rows,
+        )
     info = result["_pagination"]
+    if job_strata:
+        from recruitment_scenarios import record_job_strata
+
+        unique_jobs, _ = clean_job_records(_first_list(_filter_page(
+            result, plan["city"], plan["job_keyword"], plan["date_start"], plan["date_end"],
+        )))
+        record_job_strata(info, unique_jobs, job_strata)
     info.update(
         date_unknown_count=date_unknown,
         date_range={"start": min(dates) if dates else None, "end": max(dates) if dates else None},
@@ -1430,16 +1464,31 @@ def _collect_pages(tool: str, args: Mapping[str, Any], plan: Dict[str, Any]) -> 
                    f"（按请求页大小预计还需 {info['remaining_pages']} 页）")
     if matched_dates:
         prefix += f"；分析记录发布日期跨度 {min(matched_dates)} 至 {max(matched_dates)}"
+    if job_strata:
+        from recruitment_scenarios import disclose_job_strata
+
+        prefix += f"；{disclose_job_strata(info)}"
+    if info["collection_mode"] == "stratified_page_position" and info["sampled_pages"]:
+        pages_used = "、".join(map(str, info["sampled_pages"]))
+        prefix += f"；按结果位置抽取第 {pages_used} 页，发布日期跨度内可能有未采集时段"
+        if outside := info.get("outside_window_rows"):
+            prefix += f"，窗口外另有 {outside:,} 条未纳入取样"
     plan.setdefault("collection_notes", []).append(prefix + "。")
     if not info["source_exhausted"]:
         plan["warnings"].append(f"{TOOL_LABELS[tool]}尚未完成源分页遍历，数据不完整，不能据此推断企业全部岗位或完整时间窗口分布。")
     if date_unknown and (plan["date_start"] or plan["date_end"]):
         plan["warnings"].append(f"已扫描记录中 {date_unknown} 条发布日期缺失或无法解析，已排除出请求日期窗口；即使源分页遍历结束也不代表该窗口完整无缺。")
-    if reason == "error":
+    if reason == "billing_unconfirmed":
+        plan["warnings"].append(f"{TOOL_LABELS[tool]}第 {info['failed_page']} 页计费状态待确认，已停止后续分页。")
+    elif reason == "error":
         plan["warnings"].append(f"{TOOL_LABELS[tool]}第 {info['failed_page']} 页查询失败，保留已获取的 {matched} 条样本。")
     elif reason == "max_pages":
         goal = f"目标 {target} 条" if target is not None else "按问题范围覆盖（无固定条数目标）"
         plan["warnings"].append(f"达到最多 {plan['max_pages']} 页费用护栏，{goal}，实际 {matched} 条；本次采集未完整覆盖。")
+    elif reason == "empty_page" and info["collection_mode"] == "stratified_page_position":
+        plan["warnings"].append(f"第 {info['attempted_pages'][-1]} 页未返回记录，已停止后续采集并保留此前样本。")
+    elif reason == "missing_total_short_page":
+        plan["warnings"].append(f"来源未返回有效总量，末次仅取得不足一页的记录，保留 {matched} 条已取得样本。")
     elif reason == "repeated_page":
         previous = "上一页" if info["repeated_from_page"] == pages - 1 else f"第 {info['repeated_from_page']} 页"
         plan["warnings"].append(f"第 {pages} 页与{previous}完全相同，疑似重复页，已停止翻页；重复返回量不计入有效采集量。")
@@ -1592,14 +1641,24 @@ def build_payload(raw: str, keyword_type: str, view: str, page_size: int, questi
                   sample_size: Optional[int] = None, max_pages: Optional[int] = None,
                   date_start: str = "", date_end: str = "",
                   include_social_security: bool = False,
-                  *, deep_probe: bool = False, probe_top: int = 10) -> Dict[str, Any]:
+                  *, deep_probe: bool = False, probe_top: int = 10,
+                  job_strata: Optional[str] = None, job_position_bands: Optional[int] = None) -> Dict[str, Any]:
     city, job_keyword, warnings = _question_constraints(question, raw, city, job_keyword)
     plan = _focus_plan(question, focus, view, city, job_keyword, raw)
     plan["warnings"].extend(warnings)
     _set_date_scope(plan, date_start, date_end)
     _set_page_scope(plan, page_size, sample_size, max_pages)
+    if job_position_bands is not None:
+        from recruitment_scenarios import validate_job_position_bands
+
+        validate_job_position_bands(job_position_bands, job_strata, plan["max_pages"], plan["page_size"])
     detail_tools = [tool for tool in plan["tools"] if tool in (T_SALARY, T_JOB_SEARCH)
                     or (tool == T_DEMAND and plan["view"] == "details")]
+    if job_strata:
+        if not detail_tools or plan["sample_size"] is not None:
+            raise ValueError("岗位分组采样需要岗位明细，且不能与固定目标条数同时使用")
+        plan["job_strata"] = job_strata
+        plan["job_position_bands"] = job_position_bands
     statistics_tools = [tool for tool in plan["tools"] if tool not in detail_tools]
     statistics_source = (T_PROFILE if T_PROFILE in statistics_tools else
                          T_DEMAND if T_DEMAND in statistics_tools else T_TREND)
@@ -1663,6 +1722,10 @@ def build_payload(raw: str, keyword_type: str, view: str, page_size: int, questi
     core["recruitment_forensics"] = build_recruitment_forensics(
         model, probe_result=probe_res, deep_probe_enabled=bool(deep_probe), dry_run=False
     )
+    if isinstance(probe_res, dict) and isinstance(probe_res.get("risk_dual_track"), dict):
+        dual = probe_res["risk_dual_track"]
+        if dual.get("current_items") or dual.get("historical_items"):
+            report["risk_dual_track"] = dual
     report.setdefault("data_source", {})["enabled_modules"] = {
         "social_security_enabled": bool(include_social_security),
         "deep_probe_enabled": bool(deep_probe),
@@ -1686,9 +1749,12 @@ def main() -> None:
     parser.add_argument("--job-keyword", default="", help="对已获取的分页职位样本按职位名称做本地包含筛选")
     parser.add_argument("--page-size", type=int, help="每页明细数量（1–50）")
     parser.add_argument("--sample-size", type=int, help="明确需要的匹配记录数；默认从前N条推断，否则持续翻页尽量覆盖，不以每页数量为目标")
-    parser.add_argument("--max-pages", type=int, help="规划的付费页数上限；默认只取1页，无本地筛选且明确N条时自动安排ceil(N/pageSize)页")
+    parser.add_argument("--max-pages", type=int, help="规划的付费页数上限；默认最多6页，无本地筛选且明确N条时自动安排ceil(N/pageSize)页")
     parser.add_argument("--date-start", default="", help="本地按发布日期筛选的起日 YYYY-MM-DD（含）；显式日期覆盖问题推断")
     parser.add_argument("--date-end", default="", help="本地按发布日期筛选的止日 YYYY-MM-DD（含）；上游没有日期过滤/排序保证")
+    parser.add_argument("--job-strata", choices=("publication-month", "city", "publication-month-city", "off"),
+                        default="off", help="对去重岗位按发布月份、工作城市或两者交叉分组")
+    parser.add_argument("--job-position-bands", type=int, help="固定结果位置分段数，在预算内为各段补采其他页")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="使用样例数据（默认），不调用真实 MCP")
     mode.add_argument("--live", action="store_true", help="明确授权真实 MCP 数据查询（可能付费）")
@@ -1725,6 +1791,30 @@ def main() -> None:
             payload["core_analysis"]["recruitment_forensics"] = build_recruitment_forensics(
                 model, deep_probe_enabled=deep_on, dry_run=True
             )
+            if deep_on:
+                import risk_time_split
+                today_iso = dt.date.today().isoformat()
+                payload["risk_dual_track"] = risk_time_split.analyze_risk_bundle_dual(
+                    litigation_profile={
+                        "edTotal": 0,
+                        "limitedTotal": 0,
+                        "enforcementTotal": 2,
+                        "enforcementList": [
+                            {"efCaseCreateTime": "2022-06-15", "efCaseNumberDetail": "(2022)粤0305执1021号"},
+                            {"efCaseCreateTime": "2021-11-08", "efCaseNumberDetail": "(2021)粤0305执8832号"},
+                        ],
+                        "jdTotal": 6,
+                        "jdList": [
+                            {"jdPublishDate": today_iso, "jdCaseNumber": f"({dt.date.today().year})粤0305民初201号"},
+                            {"jdPublishDate": "2023-04-12", "jdCaseNumber": "(2023)粤0305民初1104号"},
+                        ],
+                        "caKaitingTotal": 8,
+                        "caKaitingList": [
+                            {"caPublishDate": today_iso, "caRelatedCaseNumber": f"({dt.date.today().year})粤0305民初512号"},
+                            {"caPublishDate": "2023-08-20", "caRelatedCaseNumber": "(2023)粤0305民初992号"},
+                        ],
+                    }
+                )
             payload.setdefault("data_source", {})["enabled_modules"] = {
                 "social_security_enabled": ss_on,
                 "deep_probe_enabled": deep_on,
@@ -1735,7 +1825,9 @@ def main() -> None:
             payload = build_payload(args.enterprise, args.keyword_type, args.view, page_size,
                                     args.question, args.city, args.job_keyword, args.focus, args.sample_size, args.max_pages,
                                     args.date_start, args.date_end, include_social_security=ss_on,
-                                    deep_probe=deep_on, probe_top=max(0, args.probe_top))
+                                    deep_probe=deep_on, probe_top=max(0, args.probe_top),
+                                    job_strata=None if args.job_strata == "off" else args.job_strata,
+                                    job_position_bands=args.job_position_bands)
     except ValueError as exc:
         parser.error(str(exc))
 

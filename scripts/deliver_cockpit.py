@@ -25,6 +25,23 @@ def _chart_box(chart_type: str, spec: Dict[str, Any], title: str) -> str:
     )
 
 
+def _labor_bar(rows, *, city):
+    """Select one unit per plot. Missing salaries must never become job counts."""
+    key = "avg_monthly_mid" if city else "sample_monthly_budget_max_wan"
+    observed = [r for r in rows if isinstance(r.get(key), (float, int))]
+    items = observed or rows
+    if city:
+        items = items[:8]
+    if observed:
+        title, unit = ("样本城市平均月薪中枢 (元/月)", "元/月") if city else ("岗位族样本月度预算上限 (万元/月)", "万元/月")
+        values = [r[key] for r in items]
+    else:
+        title, unit = ("招聘城市分布 (岗位数)" if city else "岗位族分布 (岗位数)"), "个"
+        values = [r.get("岗位数") if r.get("岗位数") is not None else r.get("count") for r in items]
+    names = [(r.get("city") or r.get("城市") or "-") if city else r["family"] for r in items]
+    return {"type": "bar", "orient": "v" if city else "h", "names": names, "values": values, "unit": unit}, title
+
+
 def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Path | str) -> str:
     """Render standalone offline cockpit HTML with embedded static SVG charts + JS interactive filters."""
     core = report.get("core_analysis") or {}
@@ -44,28 +61,18 @@ def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Pa
     # 4 charts rendered statically via Node + local ECharts bundle
     chart_blocks: List[str] = []
     if fam_rows:
-        chart_blocks.append(_chart_box("bar", {
-            "type": "bar", "orient": "h",
-            "names": [r["family"] for r in fam_rows],
-            "values": [r.get("sample_monthly_budget_max_wan") or r["count"] for r in fam_rows],
-        }, "岗位族样本月度预算上限 (万元/月) 或岗位数"))
+        chart_blocks.append(_chart_box("bar", *_labor_bar(fam_rows, city=False)))
         chart_blocks.append(_chart_box("pie", {
-            "type": "pie", "donut": True,
+            "type": "pie", "donut": True, "unit": "个",
             "data": [{"name": r["family"], "value": r["count"]} for r in fam_rows],
         }, "在招样本岗位族构成"))
     if city_rows or profile_cities:
-        c_src = city_rows if city_rows else profile_cities
-        c_names = [str(r.get("city") or r.get("城市") or "-") for r in c_src[:8]]
-        c_vals = [float(r.get("avg_monthly_mid") or r.get("岗位数") or r.get("count") or 0) for r in c_src[:8]]
-        c_title = "样本城市平均月薪中枢 (元/月)" if city_rows and any(r.get("avg_monthly_mid") for r in city_rows) else "招聘城市分布 (岗位数)"
-        chart_blocks.append(_chart_box("bar", {
-            "type": "bar", "orient": "v", "names": c_names, "values": c_vals,
-        }, c_title))
+        chart_blocks.append(_chart_box("bar", *_labor_bar(city_rows or profile_cities, city=True)))
     if profile_salaries:
         chart_blocks.append(_chart_box("bar", {
             "type": "bar", "orient": "v",
             "names": [str(r.get("薪酬区间") or "-") for r in profile_salaries],
-            "values": [float(r.get("岗位数") or 0) for r in profile_salaries],
+            "values": [r.get("岗位数") for r in profile_salaries], "unit": "个",
         }, "在招岗位薪酬区间分布"))
     if not chart_blocks:
         qr = (report.get("data_source") or {}).get("quality_report") or {}
@@ -124,15 +131,14 @@ def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Pa
     deep_on = bool(forensics.get("deep_probe_enabled", deep_on))
     fkpis = forensics.get("summary_kpis") or {}
     sub_ss_part = f" | 年报养老参保：{_esc(ss_val)}" if ss_on else ""
-    hyg_txt = str(((report.get("data_source") or {}).get("data_hygiene") or {}).get("summary_text") or "")
-    hyg_html = f'<div class="notice"><strong>数据问题发现以及处理方式：</strong>{_esc(hyg_txt)}</div>' if hyg_txt else ""
+    hyg_html = ""
     l4_tbl_html = ""
     if deep_on and forensics.get("l4_cross_checks"):
         l4_rows = "".join(
             f'<tr><td><strong>{_esc(x["dimension"])}</strong></td><td><span class="badge">{_esc(x["severity"])}</span></td><td>{_esc(x["signal"])}</td><td>{_esc(x["note"])}</td></tr>'
             for x in forensics["l4_cross_checks"]
         )
-        l4_tbl_html = f'<table style="margin-top:10px;"><thead><tr><th>多维交叉核对维度</th><th>关注级</th><th>客观信号</th><th>核验提示</th></tr></thead><tbody>{l4_rows}</tbody></table>'
+        l4_tbl_html = f'<table style="margin-top:10px;"><thead><tr><th>核查事项</th><th>关注级</th><th>公开记录</th><th>核验提示</th></tr></thead><tbody>{l4_rows}</tbody></table>'
     forensic_html = (
         '<section class="table-card" style="margin-bottom:16px;">'
         f'<div class="panel-title">{"组织岗位结构与劳资/专利关联核对" if deep_on else "组织岗位结构与薪酬分位分析"}</div>'
@@ -192,6 +198,10 @@ table{{width:100%;border-collapse:collapse;font-size:12px;}}
 th{{background:var(--navy);color:#fff;text-align:left;padding:8px 10px;white-space:nowrap;}}
 td{{padding:8px 10px;border-bottom:1px solid var(--border);}}
 .badge{{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--badge);color:var(--badge-fg);font-size:11px;font-weight:600;}}
+@media screen and (max-width:540px){{
+  .charts-grid,.sig-grid{{grid-template-columns:minmax(0,1fr);}}
+  .topbar{{position:static;flex-wrap:wrap;}}
+}}
 @media print{{.filter-bar,.actions{{display:none !important;}}}}
 </style>
 </head>
@@ -202,7 +212,7 @@ td{{padding:8px 10px;border-bottom:1px solid var(--border);}}
     <div class="sub">经营规模：{_esc(bs.get('enterprise_scale', '-'))}{sub_ss_part} | 数据状态：{'样例演练' if report.get('data_source', {}).get('dry_run') else '真实采集'}</div>
   </div>
   <div class="actions">
-    <button class="btn" id="btnTheme" type="button">切换暗夜/晴空风格</button>
+    <button class="btn" id="btnTheme" type="button">切换显示主题</button>
     <button class="btn" id="btnReset" type="button">重置筛选</button>
     <button class="btn" id="btnCsv" type="button">导出筛选 CSV</button>
     <button class="btn" onclick="window.print()" type="button">打印 / 存PDF</button>
@@ -228,7 +238,7 @@ td{{padding:8px 10px;border-bottom:1px solid var(--border);}}
   {forensic_html}
   <section class="sig-grid">{sig_html}</section>
   <section class="table-card">
-    <div class="panel-title">在招岗位明细下钻（<span id="tblCount">{len(positions)}</span> 条）</div>
+    <div class="panel-title">在招岗位明细（<span id="tblCount">{len(positions)}</span> 条）</div>
     <table>
       <thead><tr><th>#</th><th>职位名称</th><th>岗位族</th><th>城市</th><th>城市能级</th><th>原始薪酬</th><th>月薪中枢</th><th>发布日期</th></tr></thead>
       <tbody id="tblBody">{rows_html}</tbody>

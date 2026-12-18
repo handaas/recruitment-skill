@@ -37,6 +37,7 @@ import urllib.parse
 from contextlib import contextmanager
 from typing import Any, Dict, Optional, Tuple
 
+from common import billing_unconfirmed
 from common import (
     DOMAIN_UPPER,
     MCP_SERVER_DIR,
@@ -48,10 +49,54 @@ from common import (
     redact,
 )
 
+from mcp_server_wrapper import local_stdio_env
+
 
 # --------------------------------------------------------------------------- #
 # Config resolution
 # --------------------------------------------------------------------------- #
+
+
+def _make_sse_safe_http_client(httpx_mod: Any, **kwargs: Any) -> Any:
+    """Create an httpx.AsyncClient whose SSE aiter_lines splits ONLY on CR/LF (immune to U+2028/U+2029)."""
+    class _SseSafeAsyncClient(httpx_mod.AsyncClient):
+        async def send(self, request: Any, *args: Any, **send_kwargs: Any) -> Any:
+            resp = await super().send(request, *args, **send_kwargs)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if "text/event-stream" in ctype:
+                orig_aiter_text = resp.aiter_text
+
+                async def _safe_aiter_lines():
+                    buf = ""
+                    async for chunk in orig_aiter_text():
+                        buf += chunk
+                        start = 0
+                        i = 0
+                        n = len(buf)
+                        while i < n:
+                            ch = buf[i]
+                            if ch == "\n":
+                                yield buf[start:i]
+                                i += 1
+                                start = i
+                            elif ch == "\r":
+                                if i + 1 < n:
+                                    yield buf[start:i]
+                                    i += 2 if buf[i + 1] == "\n" else 1
+                                    start = i
+                                else:
+                                    break
+                            else:
+                                i += 1
+                        buf = buf[start:]
+                    if buf:
+                        yield buf.rstrip("\r")
+
+                resp.aiter_lines = _safe_aiter_lines  # type: ignore[assignment]
+            return resp
+
+    return _SseSafeAsyncClient(**kwargs)
+
 
 def resolve_mcp_url() -> Optional[str]:
     url = env(f"{DOMAIN_UPPER}_MCP_URL", "HANDAAS_MCP_URL")
@@ -116,6 +161,9 @@ def _plain(value: Any) -> Any:
 
 def _extract_tool_result(value: Any) -> Any:
     plain = _plain(value)
+    pending = billing_unconfirmed(plain)
+    if pending:
+        return pending
     if isinstance(plain, dict):
         # MCP CallToolResult failure state takes precedence over any content.
         if plain.get("isError") is True or plain.get("is_error") is True:
@@ -257,7 +305,7 @@ async def _remote_call_tool(url: str, token: str, tool: str, arguments: Dict[str
 
     with _private_remote(url, token):
         headers, params = _remote_auth_options(url, token)
-        async with httpx.AsyncClient(headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True) as http_client:
+        async with _make_sse_safe_http_client(httpx, headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True) as http_client:
             async with streamable_http_client(url=url, http_client=http_client) as streams:
                 read_stream, write_stream, *_ = streams
                 async with ClientSession(read_stream, write_stream) as session:
@@ -276,7 +324,7 @@ async def _remote_list_tools(url: str, token: str, timeout: int) -> Any:
 
     with _private_remote(url, token):
         headers, params = _remote_auth_options(url, token)
-        async with httpx.AsyncClient(headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True) as http_client:
+        async with _make_sse_safe_http_client(httpx, headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True) as http_client:
             async with streamable_http_client(url=url, http_client=http_client) as streams:
                 read_stream, write_stream, *_ = streams
                 async with ClientSession(read_stream, write_stream) as session:
@@ -297,8 +345,8 @@ async def _local_call_tool(server_path: str, tool: str, arguments: Dict[str, Any
         raise ConfigError("调用本地 MCP 需要 Python 包 mcp。请运行：pip install 'mcp>=1.6.0'") from exc
 
     server_cwd = str(pathlib.Path(server_path).resolve().parents[1])
-    wrapper = str(pathlib.Path(__file__).resolve().parents[2] / "assets" / "mcp_server_wrapper.py")
-    params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=None, cwd=server_cwd)
+    wrapper = str(pathlib.Path(__file__).resolve().parent / "mcp_server_wrapper.py")
+    params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=local_stdio_env(), cwd=server_cwd)
     async with stdio_client(params) as streams:
         read_stream, write_stream, *_ = streams
         async with ClientSession(read_stream, write_stream) as session:
@@ -315,8 +363,8 @@ async def _local_list_tools(server_path: str, timeout: int) -> Any:
         raise ConfigError("列出本地 MCP tools 需要 Python 包 mcp。请运行：pip install 'mcp>=1.6.0'") from exc
 
     server_cwd = str(pathlib.Path(server_path).resolve().parents[1])
-    wrapper = str(pathlib.Path(__file__).resolve().parents[2] / "assets" / "mcp_server_wrapper.py")
-    params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=None, cwd=server_cwd)
+    wrapper = str(pathlib.Path(__file__).resolve().parent / "mcp_server_wrapper.py")
+    params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=local_stdio_env(), cwd=server_cwd)
     async with stdio_client(params) as streams:
         read_stream, write_stream, *_ = streams
         async with ClientSession(read_stream, write_stream) as session:
@@ -477,7 +525,7 @@ class _PersistentMcpPool:
                 token = conn.get("token", "")
                 headers, params = _remote_auth_options(url, token)
                 http_client = await stack.enter_async_context(
-                    httpx.AsyncClient(headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True)
+                    _make_sse_safe_http_client(httpx, headers=headers, params=params, timeout=httpx.Timeout(timeout, read=max(timeout, 300)), follow_redirects=True)
                 )
                 streams = await stack.enter_async_context(streamable_http_client(url=url, http_client=http_client))
                 read_stream, write_stream, *_ = streams
@@ -489,8 +537,8 @@ class _PersistentMcpPool:
                     raise ConfigError("调用本地 MCP 需要 Python 包 mcp。请运行：pip install 'mcp>=1.6.0'") from exc
                 server_path = conn["server_path"]
                 server_cwd = str(pathlib.Path(server_path).resolve().parents[1])
-                wrapper = str(pathlib.Path(__file__).resolve().parents[2] / "assets" / "mcp_server_wrapper.py")
-                params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=None, cwd=server_cwd)
+                wrapper = str(pathlib.Path(__file__).resolve().parent / "mcp_server_wrapper.py")
+                params = StdioServerParameters(command=sys_exec(), args=[wrapper, str(server_path)], env=local_stdio_env(), cwd=server_cwd)
                 streams = await stack.enter_async_context(stdio_client(params))
                 read_stream, write_stream, *_ = streams
             session = await stack.enter_async_context(ClientSession(read_stream, write_stream))

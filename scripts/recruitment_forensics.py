@@ -96,11 +96,15 @@ def build_recruitment_forensics(
         if len(mids) >= 30
         else f"低置信·样本观察（仅解析 {len(mids)}/{total_pos} 岗，建议扩大样本覆盖范围）"
     )
-    ss_latest = ss_info.get("latest_count")
+    ss_latest = ss_info.get("latest_count") if ss_info.get("latest_count") is not None else ss_info.get("old_age_num_int")
+    if isinstance(ss_latest, str) and ss_latest.strip().isdigit():
+        ss_latest = int(ss_latest.strip())
+    ss_year = str(ss_info.get("year") or "").strip()
+    ss_yr_lbl = f"{ss_year}年报" if ss_year and ss_year != "-" else "最新年报"
     hiring_velocity_note = (
-        f"最近社保参保人数 {ss_latest} 人，对照在招样本 {total_pos} 岗（需结合历史全量在招数判断净扩编幅度）"
+        f"单主体{ss_yr_lbl}养老参保 {ss_latest:,} 人，对照公开在招样本 {total_pos} 岗（母公司单主体参保与集团级公开在招口径独立，需分列对照）"
         if isinstance(ss_latest, (int, float)) and ss_latest > 0
-        else f"社保参保基数未披露，当前基于 {total_pos} 条在招样本观察组织结构"
+        else f"社保参保基数未披露或年报填报为 0，当前基于 {total_pos} 条在招样本观察组织结构"
     )
 
     top_city_share = f"{cities[0]['city']}（{cities[0]['share_pct']}%）" if cities else "-"
@@ -110,38 +114,93 @@ def build_recruitment_forensics(
         if dry_run and not probe_result:
             probe_result = {
                 "probed": True,
-                "risk_score": "85",
+                "risk_score": "-",
+                "case_reason_available": True,
                 "labor_dispute_samples": 1,
                 "hearing_samples": 12,
-                "executed_count": 0,
+                "hearing_total": 18,
+                "hearing_current_12m": 3,
+                "hearing_historical": 9,
+                "executed_count": 2,
+                "executed_current_12m": 0,
+                "executed_historical": 2,
+                "executed_latest_historical": "2022-06-15",
+                "judgment_total": 14,
+                "judgment_current_12m": 2,
+                "judgment_historical": 12,
+                "dishonest_count": 0,
+                "limit_high_count": 0,
                 "patent_total": 180,
                 "invention_grant_count": 48,
+                "invention_grant_ratio_pct": 26.67,
             }
         pr = dict(probe_result or {})
         if pr.get("probed"):
-            ld = int(pr.get("labor_dispute_samples") or 0)
             hr_n = int(pr.get("hearing_samples") or 0)
+            hr_tot = int(pr.get("hearing_total") or hr_n)
+            hr_cur = int(pr.get("hearing_current_12m") or 0)
+            hr_hist = int(pr.get("hearing_historical") or 0)
             ex = int(pr.get("executed_count") or 0)
-            ld_ratio = (ld / hr_n) if hr_n > 0 else 0.0
-            # Causal alignment: labor dispute severity depends ONLY on labor disputes, NOT generic civil executions
-            if ld >= 3 or (hr_n >= 5 and ld_ratio >= 0.20):
-                labor_sev = "高关注"
-            elif ld >= 1:
-                labor_sev = "中关注"
+            ex_cur = int(pr.get("executed_current_12m") or 0)
+            ex_hist = int(pr.get("executed_historical") or 0)
+            ex_lat_h = str(pr.get("executed_latest_historical") or "")
+            ed_cnt = int(pr.get("dishonest_count") or 0)
+            lim_cnt = int(pr.get("limit_high_count") or 0)
+            jd_cur = int(pr.get("judgment_current_12m") or 0)
+            jd_tot = int(pr.get("judgment_total") or 0)
+            case_reason_ok = bool(pr.get("case_reason_available", pr.get("labor_dispute_samples") is not None))
+
+            if case_reason_ok:
+                ld = int(pr.get("labor_dispute_samples") or 0)
+                ld_ratio = (ld / hr_n) if hr_n > 0 else 0.0
+                if ld >= 3 or (hr_n >= 5 and ld_ratio >= 0.20):
+                    labor_sev = "高关注"
+                elif ld >= 1 or ex_cur > 0:
+                    labor_sev = "中关注"
+                else:
+                    labor_sev = "提示参考"
+                ex_note = (
+                    f"；近12月新增被执行 {ex_cur} 条、12月前历史被执行 {ex_hist} 条（累计 {ex} 条，非劳资专项，仅作主体综合信用参考）"
+                    if ex > 0 else "；失信/限高/被执行均为 0 条"
+                )
+                l4_cross.append({
+                    "dimension": "劳资争议与司法按时间归类校验",
+                    "signal": f"近样本开庭 {hr_n} 条（累计 {hr_tot:,} 条，近12月/当年 {hr_cur} 条）中含劳动/劳务争议 {ld} 条（占比 {ld_ratio * 100:.1f}%）{ex_note}",
+                    "severity": labor_sev,
+                    "note": "仅依据劳动/劳务/竞业类案由定级劳资风险，并严格区分近12月新增与12月前历史陈案，不将一般商事被执行混算为用工摩擦。",
+                })
             else:
-                labor_sev = "提示参考"
-            ex_note = f"（另检出一般民事被执行 {ex} 条，非劳资专项，仅作主体综合信用参考）" if ex > 0 else ""
-            l4_cross.append({
-                "dimension": "劳资争议与用工合规校验",
-                "signal": f"近样本开庭 {hr_n} 条中含劳动/劳务争议 {ld} 条（占比 {ld_ratio * 100:.1f}%）{ex_note}",
-                "severity": labor_sev,
-                "note": "仅依据劳动/劳务/竞业类案由定级劳资风险，注意区分，不宜直接将一般商事被执行直接归因为劳资摩擦。",
-            })
+                # Derived from litigation_risk_profile when court_hearings lacks caseReason
+                if ed_cnt > 0 or lim_cnt > 0:
+                    labor_sev = "高关注"
+                elif ex_cur > 0 or hr_cur >= 20:
+                    labor_sev = "中关注"
+                else:
+                    labor_sev = "提示参考"
+                enf_desc = (
+                    f"近12月新增被执行 {ex_cur} 条（历史 {ex_hist} 条，累计 {ex} 条）"
+                    if ex_cur > 0
+                    else (
+                        f"近12月新增被执行 0 条（累计 {ex} 条全部为 12 个月前历史记录，历史最新 {ex_lat_h or '早年'}）"
+                        if ex > 0
+                        else "被执行 0 条"
+                    )
+                )
+                l4_cross.append({
+                    "dimension": "司法涉诉与用工合规按时间归类",
+                    "signal": f"失信 {ed_cnt} 条、限高 {lim_cnt} 条；{enf_desc}；近12月/当年案号开庭 {hr_cur} 条（样本 {hr_n} / 累计 {hr_tot:,} 条）、近12月裁判文书 {jd_cur} 份（累计 {jd_tot:,} 份）",
+                    "severity": labor_sev,
+                    "note": "当前诉讼画像列表返回案号与日期、未单独披露逐案案由，已严格按当前有效、近12个月新增与历史记录分别列示；如涉劳动/劳务专项核查，建议调取具体裁判文书案由复核。",
+                })
+
+            pat_tot = int(pr.get("patent_total") or 0)
+            inv_g = int(pr.get("invention_grant_count") or 0)
+            inv_pct = float(pr.get("invention_grant_ratio_pct") or (round(inv_g / pat_tot * 100.0, 2) if pat_tot > 0 else 0.0))
             l4_cross.append({
                 "dimension": "研发招聘热度 vs 专利存量匹配",
-                "signal": f"样本研发/技术岗占比 {rd_pct}（{rd_cnt}/{total_pos} 岗）｜公开专利总量 {pr.get('patent_total', 0)} 件（发明授权 {pr.get('invention_grant_count', 0)} 件）",
+                "signal": f"样本研发/技术岗占比 {rd_pct}（{rd_cnt}/{total_pos} 岗）｜公开专利总量 {pat_tot:,} 件（发明授权 {inv_g:,} 件，占比约 {inv_pct:.2f}%）",
                 "severity": "提示参考",
-                "note": "结合准确分类后的研发岗位占比与发明授权积累交叉研判技术护城河投入。",
+                "note": "结合岗位族分类后的研发招聘密度与发明授权占比交叉研判企业公开研发岗位与发明专利情况。",
             })
 
     return {
