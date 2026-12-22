@@ -84,6 +84,14 @@
 | 多企人才扩张与薪酬竞争力对标 | HTML 交互看板 + Word 专报 + JSON 数据 | 在招体量对比、P25–P90 薪资分位与研发壁垒对照 |
 | 企业经营脉搏与用工健康度监测 | HTML 交互看板 + Word 专报 + JSON 数据 | 招聘先导动能、多年度参保走势与近 12 个月司法核查 |
 
+**快速查看示例交付物**（更多说明见 [示例总览](examples/README.md)）：
+
+| 示例场景 | 快速查看 |
+| --- | --- |
+| 比亚迪 vs 华为 vs 宁德时代 多企人才扩张与薪酬竞争力对标报告 | [HTML](examples/recruit_compare_ev/多企人才与薪酬对标看板_比亚迪_vs_华为_vs_宁德时代.html) · [Word](examples/recruit_compare_ev/多企人才扩张与薪酬竞争力专报_比亚迪_vs_华为_vs_宁德时代.docx) · [JSON](examples/recruit_compare_ev/data.json) · [说明](examples/recruit_compare_ev/README.md) |
+| 华为技术有限公司 招聘大数据报告 | [HTML](examples/recruit_huawei/用工成本与商业态势驾驶舱_华为技术有限公司.html) · [Word](examples/recruit_huawei/企业用工成本与商业态势专报_华为技术有限公司.docx) · [JSON](examples/recruit_huawei/data.json) · [说明](examples/recruit_huawei/README.md) |
+| 比亚迪股份有限公司 企业经营脉搏与用工健康度先行监测报告 | [HTML](examples/recruit_pulse_byd/经营脉搏与用工健康度看板_比亚迪股份有限公司.html) · [Word](examples/recruit_pulse_byd/企业经营脉搏与用工健康专报_比亚迪股份有限公司.docx) · [JSON](examples/recruit_pulse_byd/data.json) · [说明](examples/recruit_pulse_byd/README.md) |
+
 ## 💡 使用数据时，请留意
 
 - **在招岗位不等于实际到岗人数。** 公开招聘信息反映的是企业对外释放的招录意向与紧迫度，且同一岗位可能反复刷新，报告已做去重处理，但不等同于真实净增员工数。

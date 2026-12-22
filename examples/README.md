@@ -1,23 +1,16 @@
-# recruitment-skill：报告示例
+# recruitment-skill：业务场景示例交付物
 
-## 当前真实查询：广州探迹科技有限公司
+本目录与 [README.md](../README.md)、[PRODUCT_README.md](../PRODUCT_README.md) 中的业务场景一一对应，提供可直接打开查阅的最新完整交付物组合。
 
-九类真实查询报告基于同批次实际 MCP 查询，具体数据边界、未匹配情况和调用记录详见报告目录。报告输出仅保留在本地路径 ../output/live-guangzhou-tanji-20261027-233406/（仅本地可用，不随本目录发布）。
+| 场景标题 | 模式 | 示例对象 | 快速查看交付物 |
+| --- | --- | --- | --- |
+| [比亚迪 vs 华为 vs 宁德时代 多企人才扩张与薪酬竞争力对标报告](recruit_compare_ev/README.md) | `compare` | 比亚迪 vs 华为 vs 宁德时代 | [HTML](recruit_compare_ev/多企人才与薪酬对标看板_比亚迪_vs_华为_vs_宁德时代.html) · [Word](recruit_compare_ev/多企人才扩张与薪酬竞争力专报_比亚迪_vs_华为_vs_宁德时代.docx) · [JSON](recruit_compare_ev/data.json) |
+| [华为技术有限公司 招聘大数据报告](recruit_huawei/README.md) | `enterprise` | 华为技术有限公司 | [HTML](recruit_huawei/用工成本与商业态势驾驶舱_华为技术有限公司.html) · [Word](recruit_huawei/企业用工成本与商业态势专报_华为技术有限公司.docx) · [JSON](recruit_huawei/data.json) |
+| [比亚迪股份有限公司 企业经营脉搏与用工健康度先行监测报告](recruit_pulse_byd/README.md) | `pulse` | 比亚迪股份有限公司 | [HTML](recruit_pulse_byd/经营脉搏与用工健康度看板_比亚迪股份有限公司.html) · [Word](recruit_pulse_byd/企业经营脉搏与用工健康专报_比亚迪股份有限公司.docx) · [JSON](recruit_pulse_byd/data.json) |
 
-## 历史真实验收记录
+## 说明与归档
 
-以下保留 **5 个完全通过的历史真实正向场景**（最低要求4例）。它们的主体、调用和证据均保持原样，不属于当前广州探迹演示。
-
-每例均为真实、非空、非缓存调用；技术检查、独立业务检查和离线浏览器检查全部通过。不把空数据、报错处理或仅生成页面计作通过。历史验收记录保留在本地 test-records/；本目录的 HTML/Markdown 由原 JSON 重渲染，不代表重新查询或重新验收。
-
-| 场景 | 真实使用需求 | 报告 |
-|---|---|---|
-| [科技企业招聘扩张观察](01-tech-hiring/README.md) | 分析华为技术有限公司的招聘趋势、需求结构、薪酬和岗位明细。 | [HTML](01-tech-hiring/report.html) / [MD](01-tech-hiring/report.md) / [JSON](01-tech-hiring/report.json) |
-| [新能源汽车岗位需求明细](02-ev-job-details/README.md) | 查看比亚迪股份有限公司的岗位级招聘需求和前 10 条职位。 | [HTML](02-ev-job-details/report.html) / [MD](02-ev-job-details/report.md) / [JSON](02-ev-job-details/report.json) |
-| [平台企业岗位抽样](04-platform-jobs/README.md) | 抽取北京京东世纪贸易有限公司的岗位明细，观察岗位类别和地域。 | [HTML](04-platform-jobs/report.html) / [MD](04-platform-jobs/report.md) / [JSON](04-platform-jobs/report.json) |
-| [消费品牌招聘画像](05-consumer-hiring/README.md) | 查看贵州茅台酒股份有限公司的招聘趋势和雇主画像。 | [HTML](05-consumer-hiring/report.html) / [MD](05-consumer-hiring/report.md) / [JSON](05-consumer-hiring/report.json) |
-| [管理层招聘快报](06-compact-jobs/README.md) | 为腾讯科技（深圳）有限公司生成前 5 条职位的招聘快报。 | [HTML](06-compact-jobs/report.html) / [MD](06-compact-jobs/report.md) / [JSON](06-compact-jobs/report.json) |
-
-- [逐例验收结果](results.json) · [业务复核](review.json) · [证据摘要](evidence-index.json)
-- 完整测试记录仅存于本地 test-records/live-replaced-20261027/（仅本地审计用，不随本目录发布），不属于可展示示例。
-- 当前数据与结论限于原查询时点及公开样本；覆盖率不代表准确率或低风险。
+- 场景元数据清单：[scenarios.json](scenarios.json)
+- 以上示例均由实测数据按当前规范离线复编而成；各项指标口径、样本边界及局限详见各场景子目录 `README.md` 与报告文末「口径与边界」。
+- 早期历史验收批次（2026-10-27）原始记录保留在本地 `test-records/live-replaced-20261027/`（仅本地审计留档，不随远端仓库发布）。
+- 若场景包含 HTML 交互看板/报告，支持在浏览器中直接打开、离线交互筛选以及通过打印功能导出 PDF。

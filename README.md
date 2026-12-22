@@ -102,15 +102,27 @@ python3 recruitment-skill/scripts/verify_gate.py recruitment-skill/output/recrui
 
 > 注：默认不再输出 `.xlsx`、`.md` 速报与 `.pdf`（交互式 HTML 看板内置实时筛选导出 CSV 与 `@media print` A4 打印）。Word 报告包含 A4 封面、数据洞察、高清图表和口径附录。编译时运行 `verify_gate.py` 检查交付文件及指标一致性，并运行 `node --check` 检查 HTML 内联脚本。
 
+### 快速查看示例交付物
+
+全部业务场景示例成品已整理在 [examples/README.md](examples/README.md)，点击下方链接可直接快速查看：
+
+| 示例场景 | 模式 | 快速查看 |
+| --- | --- | --- |
+| 比亚迪 vs 华为 vs 宁德时代 多企人才扩张与薪酬竞争力对标报告 | `compare` | [HTML](examples/recruit_compare_ev/多企人才与薪酬对标看板_比亚迪_vs_华为_vs_宁德时代.html) · [Word](examples/recruit_compare_ev/多企人才扩张与薪酬竞争力专报_比亚迪_vs_华为_vs_宁德时代.docx) · [JSON](examples/recruit_compare_ev/data.json) · [说明](examples/recruit_compare_ev/README.md) |
+| 华为技术有限公司 招聘大数据报告 | `enterprise` | [HTML](examples/recruit_huawei/用工成本与商业态势驾驶舱_华为技术有限公司.html) · [Word](examples/recruit_huawei/企业用工成本与商业态势专报_华为技术有限公司.docx) · [JSON](examples/recruit_huawei/data.json) · [说明](examples/recruit_huawei/README.md) |
+| 比亚迪股份有限公司 企业经营脉搏与用工健康度先行监测报告 | `pulse` | [HTML](examples/recruit_pulse_byd/经营脉搏与用工健康度看板_比亚迪股份有限公司.html) · [Word](examples/recruit_pulse_byd/企业经营脉搏与用工健康专报_比亚迪股份有限公司.docx) · [JSON](examples/recruit_pulse_byd/data.json) · [说明](examples/recruit_pulse_byd/README.md) |
+
 ## 目录结构与延伸阅读
 
 ```text
 recruitment-skill/
 ├── README.md                      # 安装、配置与使用指南
+├── PRODUCT_README.md              # 面向业务用户的产品介绍与场景说明
 ├── SKILL.md                       # 智能体使用契约、场景路由与写作规范
 ├── requirements.txt               # 本 Skill 独立运行依赖
 ├── agents/openai.yaml             # 智能体元数据定义
 ├── assets/config.example.json     # 脱敏示例配置
+├── examples/                      # 业务场景示例交付物与说明（见 examples/README.md）
 ├── references/
 │   ├── deliverable-spec.md        # 交付物规范与数据口径
 │   └── mcp-tools-reference.md     # MCP 工具参考 — recruitment-mcp-server
@@ -125,5 +137,7 @@ recruitment-skill/
 ```
 
 - [使用流程、意图路由与执行契约（SKILL.md）](SKILL.md)
+- [产品介绍与业务场景说明（PRODUCT_README.md）](PRODUCT_README.md)
+- [业务场景示例交付物总览（examples/README.md）](examples/README.md)
 - [`recruitment-skill` 交付物规范与数据口径](references/deliverable-spec.md)
 - [MCP 工具参考 — recruitment-mcp-server](references/mcp-tools-reference.md)
