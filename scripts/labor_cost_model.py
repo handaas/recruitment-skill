@@ -312,12 +312,21 @@ def build_labor_cost_model(
     *,
     social_security: Any = None,
     business_scale: Any = None,
+    social_security_enabled: Optional[bool] = None,
+    deep_probe_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Assemble structured labor-cost estimation & commercial-posture intelligence from report facts."""
     core = report.get("core_analysis") or {}
+    ds_en = ((report.get("data_source") or {}).get("enabled_modules")) or {}
+    ss_on = bool(ds_en.get("social_security_enabled", True)) if social_security_enabled is None else bool(social_security_enabled)
+    deep_on = bool(ds_en.get("deep_probe_enabled", True)) if deep_probe_enabled is None else bool(deep_probe_enabled)
     existing = core.get("labor_cost_model") if isinstance(core.get("labor_cost_model"), Mapping) else {}
-    ss_info = _extract_social_security(social_security if social_security is not None else existing.get("social_security_raw"))
-    bs_info = _extract_business_scale(business_scale if business_scale is not None else existing.get("business_scale_raw"))
+    if ss_on:
+        ss_info = _extract_social_security(social_security if social_security is not None else existing.get("social_security_raw"))
+        bs_info = _extract_business_scale(business_scale if business_scale is not None else existing.get("business_scale_raw"))
+    else:
+        ss_info = {"available": False, "note": "", "arrears_flag": False, "arrears_display": "-"}
+        bs_info = {"available": False, "enterprise_scale": "-", "annual_turnover": "-"}
 
     raw_rows = core.get("job_records") or core.get("demand_details") or core.get("salary_records") or []
     pos_keywords = core.get("position_keywords") or []
@@ -425,7 +434,11 @@ def build_labor_cost_model(
         signals.append({
             "signal": "技术与产品研发投入信号",
             "evidence": f"公开样本命中 {len(rd_items)} 个研发与技术岗位（{'、'.join(x['title'] for x in rd_items[:3])}）",
-            "interpretation": "表明存在技术产品研发或工程交付人力需求，可结合专利/资质维度进一步交叉验证。",
+            "interpretation": (
+                "表明存在技术产品研发或工程交付人力需求，可结合专利/资质维度进一步交叉验证。"
+                if deep_on
+                else "表明存在技术产品研发或工程交付人力需求，可结合项目排期与业务推进节奏进一步核实。"
+            ),
         })
     if sales_items:
         signals.append({
@@ -449,7 +462,7 @@ def build_labor_cost_model(
             "evidence": f"样本覆盖 {len(city_matrix)} 个城市（画像分布 {profile_cities} 个城市），主要分布：{'、'.join(known_c)}",
             "interpretation": "可能存在总部研发+区域销售/制造基地分层布局特征；注意区分样本分布与画像城市汇总口径。",
         })
-    if ss_info.get("available"):
+    if ss_on and ss_info.get("available"):
         signals.append({
             "signal": f"工商年报披露的参保情况（{ss_info['year']}年报）",
             "evidence": f"养老保险参保 {ss_info.get('old_age_num', '-')} 人、医疗保险 {ss_info.get('medical_num', '-')} 人",
@@ -465,7 +478,8 @@ def build_labor_cost_model(
     return {
         "methodology_note": (
             "本模型基于本次采集的公开在招岗位薪资区间测算显性新增/替换人力预算刻度（非企业全员实发工资总额）；"
-            "未注明人民币/币种或按日/小时计薪岗位不纳入月薪汇总；年报社保与企业规模来源为独立公开登记口径。"
+            "未注明人民币/币种或按日/小时计薪岗位不纳入月薪汇总"
+            + ("；年报社保与企业规模来源为独立公开登记口径。" if ss_on else "。")
         ),
         "summary_kpis": {
             "sample_positions": total_sample,
@@ -477,8 +491,8 @@ def build_labor_cost_model(
             "sample_annual_budget_max_wan": sample_annual_max_wan,
             "top_family": family_breakdown[0]["family"] if family_breakdown else "-",
             "sample_city_count": len(city_matrix),
-            "social_security_old_age": ss_info.get("old_age_num") if ss_info.get("available") else None,
-            "enterprise_scale": bs_info.get("enterprise_scale"),
+            "social_security_old_age": ss_info.get("old_age_num") if (ss_on and ss_info.get("available")) else None,
+            "enterprise_scale": bs_info.get("enterprise_scale") if ss_on else None,
         },
         "family_breakdown": family_breakdown,
         "city_matrix": city_matrix,

@@ -144,6 +144,7 @@ _SCENES = {
 
 _UNITS = {
     "办公地址总数": "处",
+    "覆盖城市数": "个",
     "本次岗位样本数": "条",
     "门店总数(汇总)": "家",
     "线下门店检索结果": "条",
@@ -267,6 +268,39 @@ def brief(payload: Mapping, scene: int) -> tuple[str, list[tuple[str, str]]]:
         return "", []
     _augment(payload, scene, facts)
     keys, template, figures = recipe
+    enabled = _mapping(_mapping(payload.get("data_source")).get("enabled_modules"))
+    if scene == 3:
+        if enabled.get("deep_probe_enabled") is False:
+            figures = tuple(item for item in figures if item[0] != "可参考的复购线索")
+        if enabled.get("planned_enabled") is False and enabled.get("purchase_enabled") is False:
+            keys = ("参与公告样本", "采购公告样本")
+            template = "本次查到 {0}参与公告和 {1}采购公告。可按标讯明细核对采购方、标的和公告日期。"
+        elif enabled.get("planned_enabled") is False:
+            keys = ("在期直采样本", "参与公告样本")
+            template = "本次查到仍在公告有效期内的直采线索 {0}，并同步归集 {1}参与公告。项目跟进可先核对公告截止日期和采购要求。"
+        elif enabled.get("purchase_enabled") is False:
+            keys = ("拟建项目样本", "参与公告样本")
+            template = "本次查到 {0}拟建项目和 {1}参与公告。项目跟进可先核对拟建进度和后续招标公告。"
+    elif scene == 7 and enabled.get("affiliate_expand_enabled") is False:
+        figures = tuple(item for item in figures if item[0] != "全资子公司新增办公地址")
+        keys = ("办公地址总数", "覆盖城市数")
+        template = "控股主体名下查到 {0}办公地址，覆盖 {1}城市。可按各城市办公明细确认实际联系地址。"
+    elif scene == 8 and enabled.get("deep_probe_enabled") is False:
+        figures = tuple(item for item in figures if item[0] != "驻楼租户风控与标讯核查")
+    elif scene == 29 and enabled.get("deep_probe_enabled") is False:
+        figures = tuple(item for item in figures if item[0] != "重点展商招采命中")
+    elif scene == 34 and enabled.get("deep_probe_enabled") is False:
+        figures = tuple(item for item in figures if item[0] != "已核查往来方")
+    elif scene == 64:
+        if enabled.get("deep_probe_enabled") is False:
+            figures = tuple(item for item in figures if item[0] != "近12月新增被执行")
+        if enabled.get("social_security_enabled") is False:
+            keys = ("当前在招人数", "清洗有效在招样本")
+            template = "公开在招人数为 {0}，本次纳入分析的有效岗位样本为 {1}。薪酬与岗位分布按公开在招明细统计。"
+    elif scene == 66 and enabled.get("brand_enabled") is False:
+        figures = tuple(item for item in figures if item[0] != "旗下品牌数")
+        keys = ("线下门店检索结果", "已返回城市数")
+        template = "线下门店检索返回 {0}记录，已返回城市分布覆盖 {1}城市。门店明细表列出本次取得的样本。"
     values = [facts.get(key, "") for key in keys]
     observation = template.format(*values) if all(values) else ""
     if scene == 69 and not observation and facts.get("去重下游企业样本"):

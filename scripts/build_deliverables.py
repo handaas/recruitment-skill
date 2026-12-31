@@ -110,6 +110,11 @@ _LEGACY_REPORT_COPY = (
     ('（高危红线）', ''),
     ('当前风险 · 历史风险双轨', '当前与历史记录'),
     ('准入评审应以当期表现为准、避免历史陈案误杀', '准入评审应核对近期记录及实际履约资料'),
+    ('趋势接口仅提供', '招聘趋势统计仅提供'),
+    ('趋势接口仍仅为', '招聘趋势统计仍仅为'),
+    ('明细接口未返回', '职位明细来源未返回'),
+    ('企业经营规模接口', '公开企业经营规模披露'),
+    ('工商/经营规模接口', '公开工商/经营规模披露'),
 )
 _REPORT_COPY_FIELDS = {
     "signal",
@@ -143,6 +148,230 @@ def _scrub_user_copy(obj: Any, *, key: str = "") -> Any:
     if isinstance(obj, dict):
         return {k: _scrub_user_copy(v, key=str(k)) for k, v in obj.items()}
     return obj
+
+
+def _apply_module_switches(bundle: Dict[str, Any]) -> Dict[str, Any]:
+    """Prune disabled modules cleanly during offline recompile based on data_source.enabled_modules."""
+    ds = bundle.get("data_source") if isinstance(bundle.get("data_source"), dict) else {}
+    en = ds.get("enabled_modules") if isinstance(ds.get("enabled_modules"), dict) else {}
+    ss_on = bool(en.get("social_security_enabled", True))
+    deep_on = bool(en.get("deep_probe_enabled", True))
+    if ss_on and deep_on:
+        return bundle
+
+    mode = resolve_scenario_mode(bundle)
+    core = bundle.get("core_analysis") if isinstance(bundle.get("core_analysis"), dict) else {}
+    cal = bundle.get("caliber") if isinstance(bundle.get("caliber"), dict) else {}
+
+    def _drop_prods(items: List[Any], banned: Set[str]) -> List[Any]:
+        out = []
+        for it in items:
+            name = it.get("name") if isinstance(it, Mapping) else str(it)
+            if any(b in str(name or "") for b in banned):
+                continue
+            out.append(it)
+        return out
+
+    banned_prods: Set[str] = set()
+    if not ss_on:
+        banned_prods.update({"社保", "企业经营规模"})
+    if not deep_on:
+        banned_prods.update({"专利", "司法"})
+    if banned_prods:
+        if isinstance(ds.get("products"), list):
+            ds["products"] = _drop_prods(ds["products"], banned_prods)
+        if isinstance(cal.get("products"), list):
+            cal["products"] = _drop_prods(cal["products"], banned_prods)
+
+    if not deep_on:
+        bundle.pop("risk_dual_track", None)
+
+    if mode == "enterprise":
+        from labor_cost_model import build_labor_cost_model
+        from recruitment_conclusions import synthesize_recruitment_conclusions
+        from recruitment_forensics import build_recruitment_forensics
+
+        if not ss_on and isinstance(core.get("labor_cost_model"), dict):
+            core["labor_cost_model"].pop("social_security_raw", None)
+            core["labor_cost_model"].pop("business_scale_raw", None)
+        model = build_labor_cost_model(bundle, social_security_enabled=ss_on, deep_probe_enabled=deep_on)
+        core["labor_cost_model"] = model
+        prev_rf = core.get("recruitment_forensics") if isinstance(core.get("recruitment_forensics"), Mapping) else {}
+        prev_l4 = list(prev_rf.get("l4_cross_checks") or []) if deep_on else []
+        rf = build_recruitment_forensics(
+            model,
+            deep_probe_enabled=deep_on,
+            social_security_enabled=ss_on,
+            dry_run=bool(ds.get("dry_run")) and not prev_l4,
+        )
+        if deep_on and prev_l4:
+            rf["l4_cross_checks"] = prev_l4
+            rf.setdefault("summary_kpis", {})["l4_checks"] = len(prev_l4)
+        core["recruitment_forensics"] = rf
+
+        def _blocked_txt(txt: str) -> bool:
+            if not ss_on and any(k in txt for k in ("社保", "参保", "年报")):
+                return True
+            if not deep_on and any(k in txt for k in ("司法", "被执行", "失信", "限高", "开庭", "裁判", "劳资争议", "劳动争议", "专利")):
+                return True
+            return False
+
+        if isinstance(bundle.get("executive_summary"), list):
+            bundle["executive_summary"] = [x for x in bundle["executive_summary"] if not _blocked_txt(str(x))]
+        if isinstance(bundle.get("insights"), list):
+            bundle["insights"] = [
+                x for x in bundle["insights"]
+                if not _blocked_txt(" ".join(str(x.get(k) or "") for k in ("feature", "evidence", "interpretation")))
+            ]
+        bundle = synthesize_recruitment_conclusions(bundle)
+        if isinstance(bundle.get("data_insights"), list) and bundle.get("data_insights_source") != "ai_override":
+            bundle.pop("data_insights", None)
+        if isinstance(cal, dict) and cal.get("reference_basis") and _blocked_txt(str(cal["reference_basis"])):
+            cal.pop("reference_basis", None)
+        return bundle
+
+    if mode == "pulse" and isinstance(core.get("operating_pulse"), dict):
+        m = core["operating_pulse"]
+        ps = m.get("peer_summary") if isinstance(m.get("peer_summary"), dict) else {}
+        charts = m.get("charts") if isinstance(m.get("charts"), dict) else {}
+        if not ss_on:
+            m["social_security_rows"] = []
+            charts.pop("social_security_line", None)
+            ps["enterprise_scale"] = "-"
+            ps["annual_turnover"] = "-"
+            ps["social_security_display"] = "未披露"
+            ps["social_security_history"] = []
+            bundle["metrics"] = [x for x in (bundle.get("metrics") or []) if "参保" not in str(x.get("label") or "")]
+        if not deep_on:
+            m["patent_trend_rows"] = []
+            m["risk_dual_track"] = {}
+            charts.pop("patent_trend_line", None)
+            charts.pop("risk_dual_bar", None)
+            ps["risk_dual_track"] = {}
+            bundle["metrics"] = [
+                x for x in (bundle.get("metrics") or [])
+                if not any(k in str(x.get("label") or "") for k in ("被执行", "专利"))
+            ]
+        if len(charts) < 2 and m.get("city_table"):
+            charts["city_bar"] = {
+                "type": "bar", "orient": "v",
+                "names": [r["city"] for r in m["city_table"][:8]],
+                "values": [r["count"] for r in m["city_table"][:8]],
+            }
+        if len(charts) < 3 and any(ps.get(k) for k in ("p25_pay", "p50_pay", "p75_pay", "p90_pay")):
+            charts["salary_quantile_bar"] = {
+                "type": "bar", "orient": "v",
+                "names": ["P25", "中位数(P50)", "P75", "P90", "平台全量均薪"],
+                "values": [int(ps.get(k) or 0) for k in ("p25_pay", "p50_pay", "p75_pay", "p90_pay", "platform_avg_salary")],
+            }
+        def _drop_pulse_item(text: str) -> bool:
+            if not ss_on and any(k in text for k in ("社保", "参保", "不公示", "经营规模")):
+                return True
+            if not deep_on and any(k in text for k in ("专利", "司法", "被执行", "失信", "限高", "开庭", "裁判")):
+                return True
+            return False
+        m["pillars"] = [pl for pl in (m.get("pillars") or []) if not _drop_pulse_item(str(pl.get("pillar") or ""))]
+        if not m["pillars"]:
+            m["pillars"] = [{
+                "pillar": "招聘扩张动能（先行指标）", "status": str(m.get("hiring_temperature") or "-"), "tone": "accent",
+                "metric": f"在招 {int(ps.get('current_count') or 0):,} 人", "detail": f"清洗有效在招样本 {int(ps.get('sample_count') or 0)} 条，月薪中位数 {ps.get('p50_display', '-')}。",
+            }]
+        m["executive_highlights"] = [
+            {"tone": pl.get("tone", "navy"), "tag": pl["pillar"], "title": f"{pl['status']}（{pl['metric']}）", "body": pl["detail"]}
+            for pl in m["pillars"]
+        ]
+        bundle["executive_highlights"] = list(m["executive_highlights"])
+        bundle["executive_summary"] = [f"【{c['tag']}】{c['title']}：{c['body']}" for c in m["executive_highlights"]]
+        bundle["insights"] = [{"feature": c["title"], "evidence": c["tag"], "interpretation": c["body"]} for c in m["executive_highlights"]]
+        cf = m.get("caliber_formal") if isinstance(m.get("caliber_formal"), dict) else {}
+        if cf:
+            pts = [pt for pt in (cf.get("attention_points") or []) if not _drop_pulse_item(str(pt))]
+            if not pts:
+                pts = ["先导指标边界：公开招聘活跃度反映当前公开招聘态势，不等同于经审计财务业绩或净增编制。"]
+            cf["attention_points"] = pts
+            cf["attention_text"] = " ".join(f"{i}. {pt}" for i, pt in enumerate(pts, start=1))
+            ent = str(m.get("enterprise") or "目标企业")
+            cf["data_scope"] = f"监测主体为「{ent}」；整合全量招聘态势与在招岗位清洗样本（{int(ps.get('sample_count') or 0)} 条）" + ("、多年度工商年报社保与经营规模评级" if ss_on else "") + ("、历年专利统计与按时间归类的司法记录" if deep_on else "") + "。"
+            ref_p = ["公开招聘平台岗位明细与统计画像"]
+            if ss_on:
+                ref_p.append("多年度企业工商年报社保公示与经营规模评级")
+            if deep_on:
+                ref_p.append("公开专利申请与授权趋势统计、司法涉诉风险画像")
+            cf["reference_basis"] = "、".join(ref_p) + "。"
+            cal["data_scope"] = cf["data_scope"]
+            cal["reference_basis"] = cf["reference_basis"]
+            cal["limit"] = cf["attention_text"]
+        hyg = m.get("data_hygiene") if isinstance(m.get("data_hygiene"), dict) else {}
+        if hyg:
+            hyg["findings_and_actions"] = [
+                f for f in (hyg.get("findings_and_actions") or [])
+                if not _drop_pulse_item(" ".join(str(f.get(k) or "") for k in ("问题类型", "发现情况", "处理方式")))
+            ]
+            hyg["summary_text"] = f"共核查原始在招岗位 {int(hyg.get('raw_records') or 0)} 条，去重归并 {int(hyg.get('dedup_removed') or 0)} 条，有效可用 {int(hyg.get('clean_records') or 0)} 条。"
+            ds["data_hygiene"] = hyg
+        bundle["abstract"] = sanitize_scope_copy(f"围绕「{m.get('enterprise', '目标企业')}」构建经营脉搏先行监测视图：当前全量在招 {int(ps.get('current_count') or 0):,} 人，清洗有效样本 {int(ps.get('sample_count') or 0)} 岗，月薪中位数 {ps.get('p50_display', '-')}。")
+        bundle["summary"] = sanitize_scope_copy(f"「{m.get('short_name', '目标企业')}」当前处于「{m.get('hiring_temperature', '-')}」状态。")
+        if bundle.get("data_insights_source") != "ai_override":
+            bundle.pop("data_insights", None)
+        return bundle
+
+    if mode == "compare" and isinstance(core.get("peer_compare"), dict):
+        m = core["peer_compare"]
+        def _drop_cmp_item(text: str) -> bool:
+            if not ss_on and any(k in text for k in ("社保", "参保", "不公示", "企业规模")):
+                return True
+            if not deep_on and any(k in text for k in ("专利", "司法", "被执行", "失信", "限高", "开庭", "裁判")):
+                return True
+            return False
+        if not deep_on:
+            m["risk_dual_track"] = {}
+            bundle["metrics"] = [x for x in (bundle.get("metrics") or []) if "专利" not in str(x.get("label") or "")]
+            radar = (m.get("charts") or {}).get("radar") or {}
+            inds = list(radar.get("indicators") or [])
+            drop_i = [i for i, a in enumerate(inds) if "专利" in str(a.get("name") or "")]
+            if drop_i:
+                radar["indicators"] = [a for i, a in enumerate(inds) if i not in drop_i]
+                for s in (radar.get("series") or []):
+                    if isinstance(s.get("value"), list):
+                        s["value"] = [v for i, v in enumerate(s["value"]) if i not in drop_i]
+        m["executive_highlights"] = [
+            c for c in (m.get("executive_highlights") or [])
+            if not _drop_cmp_item(" ".join(str(c.get(k) or "") for k in ("tag", "title", "body")))
+        ]
+        bundle["executive_highlights"] = list(m["executive_highlights"])
+        bundle["executive_summary"] = [f"【{c['tag']}】{c['title']}：{c['body']}" for c in m["executive_highlights"]]
+        bundle["insights"] = [{"feature": c["title"], "evidence": c["tag"], "interpretation": c["body"]} for c in m["executive_highlights"]]
+        cf = m.get("caliber_formal") if isinstance(m.get("caliber_formal"), dict) else {}
+        if cf:
+            pts = [pt for pt in (cf.get("attention_points") or []) if not _drop_cmp_item(str(pt))]
+            if not pts:
+                pts = ["公开性边界：招聘数据源自公开招聘平台发布明细；薪酬分位基于多页清洗样本计算。"]
+            cf["attention_points"] = pts
+            cf["attention_text"] = " ".join(f"{i}. {pt}" for i, pt in enumerate(pts, start=1))
+            ref_p = ["公开招聘平台岗位明细与企业招聘统计画像"]
+            if ss_on:
+                ref_p.append("工商年报社保参保信息与经营规模评级")
+            if deep_on:
+                ref_p.append("公开专利统计及司法涉诉风险画像")
+            cf["reference_basis"] = "、".join(ref_p) + "。"
+            cf["data_scope"] = f"对标主体为「{'、'.join(m.get('full_names') or [])}」共 {len(m.get('peers') or [])} 家企业；覆盖在招体量、刷新周期、薪酬分位、岗位族与城市分布。"
+            cal["data_scope"] = cf["data_scope"]
+            cal["reference_basis"] = cf["reference_basis"]
+            cal["limit"] = cf["attention_text"]
+        hyg = m.get("data_hygiene") if isinstance(m.get("data_hygiene"), dict) else {}
+        if hyg:
+            hyg["findings_and_actions"] = [
+                f for f in (hyg.get("findings_and_actions") or [])
+                if not _drop_cmp_item(" ".join(str(f.get(k) or "") for k in ("问题类型", "发现情况", "处理方式")))
+            ]
+            ds["data_hygiene"] = hyg
+        if not deep_on:
+            bundle["abstract"] = sanitize_scope_copy(f"对「{'、'.join(m.get('full_names') or [])}」开展多企人才扩张动能、P25/P50/P75/P90 薪酬竞争力、岗位族与城市布局横向比较。")
+            kpis = m.get("kpis") or {}
+            bundle["summary"] = sanitize_scope_copy(f"在招体量由「{kpis.get('vol_leader_name', '-')}」领先，中位薪酬由「{kpis.get('pay_leader_name', '-')}」领先（{kpis.get('pay_leader_p50', '-')}）。")
+        if bundle.get("data_insights_source") != "ai_override":
+            bundle.pop("data_insights", None)
+    return bundle
 
 
 def _clean_v2_bundle(payload: Mapping[str, Any]) -> Dict[str, Any]:
@@ -201,6 +430,7 @@ def compile_deliverables(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     bundle = _clean_v2_bundle(payload)
+    bundle = _apply_module_switches(bundle)
     if isinstance(ai_insights, Mapping) and ai_insights:
         bundle = _merge_ai_insights(bundle, ai_insights)
 

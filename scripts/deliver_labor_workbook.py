@@ -106,6 +106,9 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         f"约 {kpis.get('sample_annual_budget_min_wan')}–{kpis.get('sample_annual_budget_max_wan')}"
         if kpis.get("sample_annual_budget_min_wan") is not None else "暂无可解析人民币样本"
     )
+    ds_en = ((report.get("data_source") or {}).get("enabled_modules")) or {}
+    ss_on = bool(ds_en.get("social_security_enabled", True))
+    deep_on = bool(ds_en.get("deep_probe_enabled", True))
     kpi_rows = [
         ("本次纳入测算岗位样本数", kpis.get("sample_positions", 0), "条", "本次累计取得并分析的公开在招岗位样本总数"),
         ("可解析人民币月薪岗位数", kpis.get("parsed_salary_positions", 0), "条", "排除外币、未注明币种及日/时薪口径后的有效样本"),
@@ -114,9 +117,12 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         ("样本年化显性用工预算区间", annual_budget_str, "万元/年", "按显式发薪月数（默认12薪）估算的年度显性人力成本区间"),
         ("主力招聘岗位序列", kpis.get("top_family", "-"), "分类", "按岗位名称语义归类的最大占比岗位族"),
         ("样本覆盖城市数", kpis.get("sample_city_count", 0), "个", "本次有城市记录的样本覆盖城市数量"),
-        ("企业人员规模（官方口径）", kpis.get("enterprise_scale", "-"), "人", "工商/经营规模接口公开区间，未连接或未披露时为-"),
-        ("年报养老参保人数（官方口径）", kpis.get("social_security_old_age") if kpis.get("social_security_old_age") is not None else "未查询/未披露", "人", "来自工商年报独立口径，不可与在招岗位直接相减"),
     ]
+    if ss_on:
+        kpi_rows.extend([
+            ("企业人员规模（官方口径）", kpis.get("enterprise_scale", "-"), "人", "公开工商/经营规模披露区间，未披露时为-"),
+            ("年报养老参保人数（官方口径）", kpis.get("social_security_old_age") if kpis.get("social_security_old_age") is not None else "未查询/未披露", "人", "来自工商年报独立口径，不可与在招岗位直接相减"),
+        ])
     for off, krow in enumerate(kpi_rows, start=6):
         for c, v in enumerate(krow, 1):
             ws1.cell(row=off, column=c, value=v)
@@ -212,10 +218,6 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
     _style_grid(ws3, 2, 3, cr - 1, {1: 16, 2: 14, 3: 13, 4: 13, 5: 20, 6: 22, 7: 18}, center_cols={1, 2, 3, 4, 7})
     ws3.freeze_panes = "B3"
 
-    ds_en = ((report.get("data_source") or {}).get("enabled_modules")) or {}
-    ss_on = bool(ds_en.get("social_security_enabled", True))
-    deep_on = bool(ds_en.get("deep_probe_enabled", True))
-
     # Sheet 4: 社保与经营规模底座（关闭 --no-social-security 时直接隐藏）
     if ss_on:
         ws4 = wb.create_sheet("社保与经营规模底座")
@@ -228,8 +230,8 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         ss = model.get("social_security") or {}
         bs = model.get("business_scale") or {}
         base_rows = [
-            ("企业人员规模区间", bs.get("enterprise_scale", "-"), "来自企业经营规模接口，反映整体规模分档"),
-            ("企业年营业额区间", bs.get("annual_turnover", "-"), "来自企业经营规模接口"),
+            ("企业人员规模区间", bs.get("enterprise_scale", "-"), "来自公开企业经营规模披露，反映整体规模分档"),
+            ("企业年营业额区间", bs.get("annual_turnover", "-"), "来自公开企业经营规模披露"),
             ("工商年报社保年份", ss.get("year", "-") if ss.get("available") else "-", str(ss.get("note") or "工商年报公开申报年度")),
             ("城镇职工基本养老保险人数", ss.get("old_age_num") if ss.get("available") and ss.get("old_age_num") is not None else "-", "年报参保人数，独立于招聘岗位数"),
             ("职工基本医疗保险人数", ss.get("medical_num") if ss.get("available") and ss.get("medical_num") is not None else "-", "年报参保人数"),
@@ -246,7 +248,7 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
     # Sheet 5: 组织姿态与劳资研发深度核验（关闭 --no-deep-probe 时彻底隐藏 L4 子表）
     from recruitment_forensics import build_recruitment_forensics
     forensics = (report.get("core_analysis") or {}).get("recruitment_forensics") or build_recruitment_forensics(
-        model, deep_probe_enabled=deep_on, dry_run=bool((report.get("data_source") or {}).get("dry_run"))
+        model, deep_probe_enabled=deep_on, social_security_enabled=ss_on, dry_run=bool((report.get("data_source") or {}).get("dry_run"))
     )
     deep_on = bool(forensics.get("deep_probe_enabled", deep_on))
     fkpis = forensics.get("summary_kpis") or {}
@@ -261,7 +263,7 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         ("研发/技术岗占比", fkpis.get("rd_share_pct", "-"), "商业化/销售岗占比", fkpis.get("sales_share_pct", "-")),
         ("招聘岗位结构", fkpis.get("hiring_posture", "-"), "主力招聘城市占比", fkpis.get("top_city_focus", "-")),
         ("样本月薪中位数 / P25-P75", f"{fkpis.get('median_monthly_pay', '-')} ({fkpis.get('p25_monthly_pay', '-')}~{fkpis.get('p75_monthly_pay', '-')})", "样本月薪P90高薪线", fkpis.get("p90_monthly_pay", "-")),
-        ("样本充分程度", forensics.get("sample_confidence", "-"), "社保与招聘体量对照", forensics.get("hiring_velocity_note", "-")),
+        ("样本充分程度", forensics.get("sample_confidence", "-"), "社保与招聘体量对照" if ss_on else "样本结构观察说明", forensics.get("hiring_velocity_note", "-")),
     ]
     for idx, frow in enumerate(f_rows, start=4):
         for c, v in enumerate(frow, 1):
@@ -288,7 +290,7 @@ def build_labor_cost_workbook(report: Mapping[str, Any], output_path: pathlib.Pa
         _style_grid(ws_f, lr, lr + 1, lr + len(forensics["l4_cross_checks"]), {1: 26, 2: 14, 3: 44, 4: 44}, wrap_cols={3, 4}, center_cols={2})
         next_r = lr + len(forensics["l4_cross_checks"]) + 3
 
-    dual = report.get("risk_dual_track") if isinstance(report.get("risk_dual_track"), Mapping) else {}
+    dual = report.get("risk_dual_track") if (deep_on and isinstance(report.get("risk_dual_track"), Mapping)) else {}
     if dual and (dual.get("current_items") or dual.get("historical_items")):
         dr = next_r
         ws_f.cell(row=dr - 1, column=1, value=f"风险时效分层（切分点：{dual.get('cutoff_date', '-')} ｜ {dual.get('verdict', '-')}）").font = _SEC_FONT

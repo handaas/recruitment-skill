@@ -41,12 +41,15 @@ python3 <SKILL_DIR>/scripts/collect_data.py \
   --output-dir <输出目录> \
   --build
 
-# 离线样例验通（不消耗接口额度，支持 enterprise / --compare / --mode pulse）
+# 离线样例验通（不消耗外部查询额度，支持 enterprise / --compare / --mode pulse）
 python3 <SKILL_DIR>/scripts/collect_data.py \
   --enterprise "示例科技有限公司" --dry-run --output-dir <输出目录> --build
 ```
 
-常用单企附加选项：`--city`、`--job-keyword`、`--date-start`、`--date-end`、`--no-social-security`、`--no-deep-probe`。
+常用开关与筛选选项：
+- `--city`、`--job-keyword`、`--date-start`、`--date-end`（单企明细筛选）
+- `--no-social-security`（关闭年报社保与经营规模探测；交付物、口径与术语表中彻底隐藏对应板块与字段，适用于 `enterprise` / `pulse` / `compare`）
+- `--no-deep-probe`（关闭司法涉诉/劳资争议与专利研发关联核对；交付物、图表、口径与术语表中彻底省略对应章节与条款，适用于 `enterprise` / `pulse` / `compare`）
 
 已有 `data.json` 时可单独编译与质检（`verify_gate.py` 同时支持位置参数与 `--dir`）：
 
@@ -54,6 +57,8 @@ python3 <SKILL_DIR>/scripts/collect_data.py \
 python3 <SKILL_DIR>/scripts/build_deliverables.py --input <输出目录>/data.json --output-dir <输出目录>
 python3 <SKILL_DIR>/scripts/verify_gate.py <输出目录>
 ```
+
+> **输出目录隔离规范**：`<输出目录>` 仅存放本场景 V3 定版交付物（`.html`、`.docx`、`data.json`），`build_deliverables.py` 会自动清理且 `verify_gate.py` 禁止目录内残留 `.md`、`.xlsx`、`.pdf` 等非定版文件；若用户要求额外输出 Markdown 汇总响应或自检报告，必须写到 `<输出目录>` 之外。
 
 需要深化大样本时可用 `--job-strata publication-month-city --job-position-bands 20 --max-pages 40`。岗位明细在来源的前 10,000 个位置内分段取样，按实际返回的发布月份和工作城市归集，缺少对应字段的岗位单列。
 
@@ -82,7 +87,7 @@ python3 <SKILL_DIR>/scripts/verify_gate.py <输出目录>
 - **企业作用域约束**：招聘职位检索为企业主体作用域（须传入企业全称或企业标识），行业薪酬对标必须通过多企横向对比（`--compare`）完成。
 - **薪酬分位与显性预算**：P25/P50/P75/P90 分位与显性月/年化预算仅基于可解析人民币月薪的在招清洗样本计算，不等同于全员实发薪酬总额。
 - **母公司年报社保与「企业选择不公示」**：工商年报参保人数仅反映母公司单法人主体，不可与集团级公开在招人数直接相减；缴费基数与欠缴字段为「企业选择不公示」时如实展示，绝不误判为社保欠缴。
-- **司法近期和历史记录**：严格以近 12 个月为切分点分离当前存续/近 12 个月新增与 12 个月前历史已结记录；如开庭明细接口波动，自动平滑回退至诉讼风险画像的开庭/裁判/公告/被执行明细完成时效分层，不中断交付。
+- **司法近期和历史记录**：严格以近 12 个月为切分点分离当前存续/近 12 个月新增与 12 个月前历史已结记录；如开庭明细查询波动，自动平滑回退至诉讼风险画像的开庭/裁判/公告/被执行明细完成时效分层，不中断交付。
 - **空值约定**：`-` 表示未披露，`0` 表示确认为零。
 
 ## 5. 运行依赖与配置说明

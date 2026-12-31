@@ -19,6 +19,7 @@ def build_recruitment_forensics(
     *,
     probe_result: Optional[Mapping[str, Any]] = None,
     deep_probe_enabled: bool = True,
+    social_security_enabled: bool = True,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     positions = list(model.get("normalized_positions") or [])
@@ -101,11 +102,14 @@ def build_recruitment_forensics(
         ss_latest = int(ss_latest.strip())
     ss_year = str(ss_info.get("year") or "").strip()
     ss_yr_lbl = f"{ss_year}年报" if ss_year and ss_year != "-" else "最新年报"
-    hiring_velocity_note = (
-        f"单主体{ss_yr_lbl}养老参保 {ss_latest:,} 人，对照公开在招样本 {total_pos} 岗（母公司单主体参保与集团级公开在招口径独立，需分列对照）"
-        if isinstance(ss_latest, (int, float)) and ss_latest > 0
-        else f"社保参保基数未披露或年报填报为 0，当前基于 {total_pos} 条在招样本观察组织结构"
-    )
+    if social_security_enabled:
+        hiring_velocity_note = (
+            f"单主体{ss_yr_lbl}养老参保 {ss_latest:,} 人，对照公开在招样本 {total_pos} 岗（母公司单主体参保与集团级公开在招口径独立，需分列对照）"
+            if isinstance(ss_latest, (int, float)) and ss_latest > 0
+            else f"社保参保基数未披露或年报填报为 0，当前基于 {total_pos} 条在招样本观察组织结构"
+        )
+    else:
+        hiring_velocity_note = f"当前基于 {total_pos} 条公开在招清洗样本观察组织结构与薪酬分布"
 
     top_city_share = f"{cities[0]['city']}（{cities[0]['share_pct']}%）" if cities else "-"
 
@@ -203,10 +207,16 @@ def build_recruitment_forensics(
                 "note": "结合岗位族分类后的研发招聘密度与发明授权占比交叉研判企业公开研发岗位与发明专利情况。",
             })
 
+    method_base = (
+        "岗位族拆分、薪酬分位（P25/中位/P75/P90）、城市薪酬溢价对标与社保口径核验"
+        if social_security_enabled
+        else "岗位族拆分、薪酬分位（P25/中位/P75/P90）与城市薪酬溢价对标"
+    )
     return {
         "deep_probe_enabled": bool(deep_probe_enabled),
+        "social_security_enabled": bool(social_security_enabled),
         "dry_run": bool(dry_run),
-        "methodology": "岗位族拆分、薪酬分位（P25/中位/P75/P90）、城市薪酬溢价对标与社保口径核验" + ("，并叠加劳资争议与专利研发关联核对。" if deep_probe_enabled else "。"),
+        "methodology": method_base + ("，并叠加劳资争议与专利研发关联核对。" if deep_probe_enabled else "。"),
         "sample_confidence": sample_confidence,
         "hiring_velocity_note": hiring_velocity_note,
         "city_salary_benchmark": city_salary_benchmark,

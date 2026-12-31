@@ -126,11 +126,16 @@ def render_labor_cockpit_html(report: Mapping[str, Any], vendor_path: pathlib.Pa
     ss_on = bool(ds_en.get("social_security_enabled", True))
     deep_on = bool(ds_en.get("deep_probe_enabled", True))
     forensics = (report.get("core_analysis") or {}).get("recruitment_forensics") or build_recruitment_forensics(
-        model, deep_probe_enabled=deep_on, dry_run=bool((report.get("data_source") or {}).get("dry_run"))
+        model, deep_probe_enabled=deep_on, social_security_enabled=ss_on, dry_run=bool((report.get("data_source") or {}).get("dry_run"))
     )
     deep_on = bool(forensics.get("deep_probe_enabled", deep_on))
     fkpis = forensics.get("summary_kpis") or {}
-    sub_ss_part = f" | 年报养老参保：{_esc(ss_val)}" if ss_on else ""
+    sub_parts = []
+    if ss_on:
+        sub_parts.append(f"经营规模：{_esc(bs.get('enterprise_scale', '-'))}")
+        sub_parts.append(f"年报养老参保：{_esc(ss_val)}")
+    sub_parts.append(f"数据状态：{'样例演练' if report.get('data_source', {}).get('dry_run') else '真实采集'}")
+    sub_line_html = " | ".join(sub_parts)
     hyg_html = ""
     l4_tbl_html = ""
     if deep_on and forensics.get("l4_cross_checks"):
@@ -209,7 +214,7 @@ td{{padding:8px 10px;border-bottom:1px solid var(--border);}}
 <header class="topbar">
   <div>
     <h1>{_esc(enterprise)} · 用工成本与商业态势驾驶舱</h1>
-    <div class="sub">经营规模：{_esc(bs.get('enterprise_scale', '-'))}{sub_ss_part} | 数据状态：{'样例演练' if report.get('data_source', {}).get('dry_run') else '真实采集'}</div>
+    <div class="sub">{sub_line_html}</div>
   </div>
   <div class="actions">
     <button class="btn" id="btnTheme" type="button">切换显示主题</button>

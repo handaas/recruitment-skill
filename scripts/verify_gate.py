@@ -54,8 +54,24 @@ def _find_visible_mcp_leaks(text: str) -> List[str]:
 _VISIBLE_SKILL_META_RE = re.compile(
     r"(?:智能模式识别|当前自动启用|自动路由依据|识别依据：自动识别"
     r"|\b[a-z]+(?:-[a-z]+)+-skill\b|本\s*Skill|专项\s*Skill"
-    r"|--max-pages|--deep-probe|--sweep-top|china-geo\.json|无外链\s*CDN|回归审查工具)",
+    r"|--max-pages|--deep-probe|--sweep-top|china-geo\.json|无外链\s*CDN|回归审查工具"
+    r"|公开接口(?:返回|不返回|不覆盖|原始)|接口返回|上游接口|未调用[^\n，。；]{0,16}接口|扩展接口|静态接口记录|登记接口返回|名录接口|趋势接口|明细接口|经营规模接口)",
     re.I,
+)
+
+_DRY_BODY_BADGE_RE = re.compile(
+    r"(?:【样例(?:演练)?[^】]*】|[（(]样例(?:演练|数据|注销)?[）)]|[（(]离线样例[^）)]*[）)]|\[样例\]|样例演练[:：])"
+)
+
+_DISABLED_SS_PHRASES = (
+    "社保参保", "养老参保", "年报参保", "社保信息", "企业选择不公示",
+    "社保欠缴", "年报社保", "缴费基数披露", "社保口径核验", "多年度工商年报社保",
+)
+
+_DISABLED_DEEP_PHRASES = (
+    "劳动争议记录", "劳资争议", "司法涉诉", "失信被执行", "限制高消费",
+    "近12月新增被执行", "开庭公告", "裁判文书", "发明专利授权", "公开专利总量",
+    "专利研发关联", "专利申请与发明创新",
 )
 
 
@@ -148,6 +164,137 @@ def _check_inline_js_syntax(html_txt: str) -> List[str]:
         finally:
             tpath.unlink(missing_ok=True)
     return errs
+
+
+def _iter_strings(obj: Any) -> List[str]:
+    out: List[str] = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, list):
+        for x in obj:
+            out.extend(_iter_strings(x))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            out.extend(_iter_strings(v))
+    return out
+
+
+def _mask_raw_records(text: str, data: Mapping[str, Any]) -> str:
+    if not text or not data:
+        return text
+    core = data.get("core_analysis") if isinstance(data.get("core_analysis"), Mapping) else {}
+    tokens: set[str] = set()
+    for arr_key in ("job_records", "salary_records", "demand_details"):
+        for row in (core.get(arr_key) or []):
+            if isinstance(row, Mapping):
+                for k in ("职位名称", "职位", "title"):
+                    v = str(row.get(k) or "").strip()
+                    if len(v) >= 3:
+                        tokens.add(v)
+    lc = core.get("labor_cost_model") if isinstance(core.get("labor_cost_model"), Mapping) else {}
+    for row in (lc.get("normalized_positions") or []):
+        if isinstance(row, Mapping):
+            v = str(row.get("title") or "").strip()
+            if len(v) >= 3:
+                tokens.add(v)
+    pulse = core.get("operating_pulse") if isinstance(core.get("operating_pulse"), Mapping) else {}
+    for row in (pulse.get("positions") or []):
+        if isinstance(row, Mapping):
+            v = str(row.get("title") or "").strip()
+            if len(v) >= 3:
+                tokens.add(v)
+    cmp_m = core.get("peer_compare") if isinstance(core.get("peer_compare"), Mapping) else {}
+    for row in (cmp_m.get("recent_ledger") or []):
+        if isinstance(row, Mapping):
+            v = str(row.get("title") or "").strip()
+            if len(v) >= 3:
+                tokens.add(v)
+    masked = text
+    for t in sorted(tokens, key=len, reverse=True):
+        if t in masked:
+            masked = masked.replace(t, " ")
+    return masked
+
+
+def _check_module_switch_and_sample_hygiene(
+    data: Mapping[str, Any],
+    *,
+    html_text: str,
+    docx_text: str,
+    errors: List[str],
+    checks: Dict[str, Any],
+) -> None:
+    switch_errs: List[str] = []
+    sample_errs: List[str] = []
+    ds = data.get("data_source") if isinstance(data.get("data_source"), Mapping) else {}
+    en = ds.get("enabled_modules") if isinstance(ds.get("enabled_modules"), Mapping) else {}
+    core = data.get("core_analysis") if isinstance(data.get("core_analysis"), Mapping) else {}
+    rf = core.get("recruitment_forensics") if isinstance(core.get("recruitment_forensics"), Mapping) else {}
+    lc = core.get("labor_cost_model") if isinstance(core.get("labor_cost_model"), Mapping) else {}
+    pulse = core.get("operating_pulse") if isinstance(core.get("operating_pulse"), Mapping) else {}
+
+    # 1. Dry-run body badge separation (even when dry_run=True!)
+    for s in _iter_strings(core):
+        if _DRY_BODY_BADGE_RE.search(s):
+            sample_errs.append(f"data.json core_analysis 残留样例徽章：{s[:48]}")
+            break
+    for s in _iter_strings(ds.get("data_hygiene") or {}):
+        if _DRY_BODY_BADGE_RE.search(s):
+            sample_errs.append(f"data.json data_hygiene 残留样例徽章：{s[:48]}")
+            break
+    for label, txt in (("HTML 看板", html_text), ("Word 专报", docx_text)):
+        if txt:
+            hits = []
+            for m in _DRY_BODY_BADGE_RE.finditer(txt):
+                frag = " ".join(txt[max(0, m.start() - 8):min(len(txt), m.end() + 10)].split())
+                if frag not in hits:
+                    hits.append(frag)
+                if len(hits) >= 4:
+                    break
+            if hits:
+                sample_errs.append(f"{label} 正文/表格残留伪业务样例徽章：{'；'.join(hits)}")
+
+    # 2. Disabled-module zero-residue enforcement
+    ss_on = bool(en.get("social_security_enabled", rf.get("social_security_enabled", True)))
+    deep_on = bool(en.get("deep_probe_enabled", rf.get("deep_probe_enabled", True)))
+    checks["social_security_enabled"] = ss_on
+    checks["deep_probe_enabled"] = deep_on
+
+    if not ss_on:
+        ss_obj = lc.get("social_security") if isinstance(lc.get("social_security"), Mapping) else {}
+        if ss_obj.get("available"):
+            switch_errs.append("data.json 已关闭社保探测但 labor_cost_model.social_security.available 为 True")
+        if pulse.get("social_security_rows"):
+            switch_errs.append("data.json 已关闭社保探测但 operating_pulse.social_security_rows 非空")
+        prods = [p.get("name") if isinstance(p, Mapping) else str(p) for p in (ds.get("products") or [])]
+        if any("社保" in str(p or "") for p in prods):
+            switch_errs.append("data.json 已关闭社保探测但 data_source.products 仍含社保产品")
+
+    if not deep_on:
+        if rf.get("l4_cross_checks"):
+            switch_errs.append("data.json 已关闭 deep_probe 但 recruitment_forensics.l4_cross_checks 非空")
+        rdt = data.get("risk_dual_track") if isinstance(data.get("risk_dual_track"), Mapping) else {}
+        if rdt.get("current_items") or rdt.get("historical_items"):
+            switch_errs.append("data.json 已关闭 deep_probe 但 risk_dual_track 非空")
+
+    for label, raw_txt in (("HTML 看板", html_text), ("Word 专报", docx_text)):
+        if not raw_txt:
+            continue
+        masked_txt = _mask_raw_records(raw_txt, data)
+        if not ss_on:
+            hits = [p for p in _DISABLED_SS_PHRASES if p in masked_txt]
+            if hits:
+                switch_errs.append(f"{label} 已关闭社保探测但残留社保文案：{'、'.join(hits[:5])}")
+        if not deep_on:
+            hits = [p for p in _DISABLED_DEEP_PHRASES if p in masked_txt]
+            if hits:
+                switch_errs.append(f"{label} 已关闭 deep_probe 但残留司法/专利文案：{'、'.join(hits[:5])}")
+
+    checks["module_switch_hygiene_ok"] = len(switch_errs) == 0
+    checks["sample_fact_separation_ok"] = len(sample_errs) == 0
+    for err in switch_errs + sample_errs:
+        if err not in errors:
+            errors.append(err)
 
 
 def _check_cross_file_consistency(
@@ -426,6 +573,13 @@ def verify_directory(out_dir: pathlib.Path, *, require_ai_insights: bool = False
 
     if data:
         _check_cross_file_consistency(
+            data,
+            html_text=vis_html,
+            docx_text=docx_joined,
+            errors=errors,
+            checks=checks,
+        )
+        _check_module_switch_and_sample_hygiene(
             data,
             html_text=vis_html,
             docx_text=docx_joined,

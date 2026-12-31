@@ -511,6 +511,8 @@ def _collect_enterprise_snapshot(
     spread_salary_sample: bool = False,
     job_strata: Optional[str] = None,
     job_position_bands: Optional[int] = None,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
 ) -> Dict[str, Any]:
     """Collect full live single-MCP snapshot for one enterprise."""
     validate_job_position_bands(job_position_bands, job_strata, max_pages, page_size)
@@ -529,9 +531,9 @@ def _collect_enterprise_snapshot(
         is_error=_is_api_err,
         max_pages=max_pages,
     )
-    bscale = _safe_call("recruitment_business_scale", mk)
-    ss_history = _collect_multi_year_social_security(enterprise, keyword_type=keyword_type, years=ss_years)
-    probe = probe_recruitment_cross(enterprise, keyword_type=keyword_type, try_court_hearings=True)
+    bscale = _safe_call("recruitment_business_scale", mk) if include_social_security else {}
+    ss_history = _collect_multi_year_social_security(enterprise, keyword_type=keyword_type, years=ss_years) if include_social_security else []
+    probe = probe_recruitment_cross(enterprise, keyword_type=keyword_type, try_court_hearings=True) if deep_probe else {"probed": False}
 
     raw_rows = _first_list(salary_paged)
     cleaned_raw, hyg = clean_job_records(raw_rows)
@@ -723,6 +725,8 @@ def build_compare_model(
     snapshots: Sequence[Mapping[str, Any]],
     *,
     dry_run: bool = False,
+    social_security_enabled: bool = True,
+    deep_probe_enabled: bool = True,
 ) -> Dict[str, Any]:
     peers = [_summarize_peer_metrics(s) for s in snapshots]
     names_joined = " vs ".join(p["short_name"] for p in peers)
@@ -772,21 +776,21 @@ def build_compare_model(
         {"name": "在招扩张规模", "max": 100},
         {"name": "中位薪酬竞争力", "max": 100},
         {"name": "研发岗位密度", "max": 100},
-        {"name": "发明专利授权量", "max": 100},
-        {"name": "招聘刷新响应度", "max": 100},
     ]
+    if deep_probe_enabled:
+        radar_indicators.append({"name": "发明专利授权量", "max": 100})
+    radar_indicators.append({"name": "招聘刷新响应度", "max": 100})
     radar_series = []
     for p, u_inv in zip(peers, inv_upd_vals):
-        radar_series.append({
-            "name": p["short_name"],
-            "value": [
-                round(p["current_count"] / max_cur * 100.0, 1),
-                round((p["p50_pay"] or 0) / max_p50 * 100.0, 1),
-                round(p["rd_share_pct"] / max_rd * 100.0, 1),
-                round(p["invention_grant_count"] / max_inv * 100.0, 1),
-                round(u_inv / max_upd_inv * 100.0, 1),
-            ],
-        })
+        vals_r = [
+            round(p["current_count"] / max_cur * 100.0, 1),
+            round((p["p50_pay"] or 0) / max_p50 * 100.0, 1),
+            round(p["rd_share_pct"] / max_rd * 100.0, 1),
+        ]
+        if deep_probe_enabled:
+            vals_r.append(round(p["invention_grant_count"] / max_inv * 100.0, 1))
+        vals_r.append(round(u_inv / max_upd_inv * 100.0, 1))
+        radar_series.append({"name": p["short_name"], "value": vals_r})
 
     # Combined ledger across peers (interleaved top postings)
     ledger: List[Dict[str, Any]] = []
@@ -822,51 +826,77 @@ def build_compare_model(
             "title": f"「{pay_leader.get('short_name', '-')}」中位月薪竞争力居首",
             "body": f"{pay_txt}。建议针对核心研发与关键工程岗参照 P75–P90 区间制定定向引才与保留策略。",
         })
-        rd_txt = "；".join(
-            f"「{p['short_name']}」研发与技术岗约占 {p['rd_share_pct']}%（生产/供应链约 {p['mfg_share_pct']}%），发明专利授权 {p['invention_grant_count']:,} 件（占总专利约 {p['invention_grant_ratio_pct']:.1f}%）"
-            for p in peers
-        )
-        exec_cards.append({
-            "tone": "accent",
-            "tag": "研发岗位与专利授权",
-            "title": f"「{pat_leader.get('short_name', '-')}」发明授权壁垒最厚",
-            "body": f"{rd_txt}。三家企业在研发投入密度与制造基地扩产侧重上形成明显组织分工差异。",
-        })
-        risk_txt = "；".join(
-            f"「{p['short_name']}」近12月新增被执行 {p['enforcement_current_12m']} 条（历史被执行 {p['enforcement_historical']} 条，累计 {p['enforcement_total']} 条）、当年/近12月开庭 {p['hearing_current_12m']} 条"
-            for p in peers
-        )
-        has_any_cur_enf = any(p["enforcement_current_12m"] > 0 or p["dishonest_count"] > 0 or p["limit_high_count"] > 0 for p in peers)
-        exec_cards.append({
-            "tone": "warn" if has_any_cur_enf else "ok",
-            "tag": "近期及历史司法记录",
-            "title": "严格剥离历史陈案与近12月新增动态",
-            "body": f"三家主体均无失信被执行人与限制高消费记录；{risk_txt}。历史早年执行记录与当期履约风险已明确分轨，避免将陈年旧案误判为当前用工或经营恶化。",
-        })
+        if deep_probe_enabled:
+            rd_txt = "；".join(
+                f"「{p['short_name']}」研发与技术岗约占 {p['rd_share_pct']}%（生产/供应链约 {p['mfg_share_pct']}%），发明专利授权 {p['invention_grant_count']:,} 件（占总专利约 {p['invention_grant_ratio_pct']:.1f}%）"
+                for p in peers
+            )
+            exec_cards.append({
+                "tone": "accent",
+                "tag": "研发岗位与专利授权",
+                "title": f"「{pat_leader.get('short_name', '-')}」发明授权壁垒最厚",
+                "body": f"{rd_txt}。三家企业在研发投入密度与制造基地扩产侧重上形成明显组织分工差异。",
+            })
+            risk_txt = "；".join(
+                f"「{p['short_name']}」近12月新增被执行 {p['enforcement_current_12m']} 条（历史被执行 {p['enforcement_historical']} 条，累计 {p['enforcement_total']} 条）、当年/近12月开庭 {p['hearing_current_12m']} 条"
+                for p in peers
+            )
+            has_any_cur_enf = any(p["enforcement_current_12m"] > 0 or p["dishonest_count"] > 0 or p["limit_high_count"] > 0 for p in peers)
+            exec_cards.append({
+                "tone": "warn" if has_any_cur_enf else "ok",
+                "tag": "近期及历史司法记录",
+                "title": "严格剥离历史陈案与近12月新增动态",
+                "body": f"三家主体均无失信被执行人与限制高消费记录；{risk_txt}。历史早年执行记录与当期履约风险已明确分轨，避免将陈年旧案误判为当前用工或经营恶化。",
+            })
+        else:
+            rd_txt = "；".join(
+                f"「{p['short_name']}」研发与技术岗约占 {p['rd_share_pct']}%、生产/供应链约占 {p['mfg_share_pct']}%、销售/市场约占 {p['sales_share_pct']}%"
+                for p in peers
+            )
+            exec_cards.append({
+                "tone": "accent",
+                "tag": "岗位族配置分工",
+                "title": "研发与生产销售用人结构对比",
+                "body": f"{rd_txt}。可结合各主体核心招聘城市分布进一步研判业务扩张重心。",
+            })
 
     # Hygiene summary
     raw_tot = sum(int((p.get("hygiene") or {}).get("raw_records") or p["sample_count"]) for p in peers)
     cln_tot = sum(int((p.get("hygiene") or {}).get("clean_records") or p["sample_count"]) for p in peers)
     ded_tot = sum(int((p.get("hygiene") or {}).get("dedup_removed") or 0) for p in peers)
     ano_tot = sum(int((p.get("hygiene") or {}).get("anomaly_count") or 0) for p in peers)
+    hyg_findings = [
+        {
+            "问题类型": "跨页岗位明细去重与薪酬口径归一",
+            "发现情况": f"从 {len(peers)} 家企业累计采集原始岗位 {raw_tot} 条，检出跨页/重复岗位 {ded_tot} 条，标注异常字段 {ano_tot} 处。",
+            "处理方式": f"已按「职位+城市+日期+薪酬」主键自动去重保留 {cln_tot} 条有效岗位，剔除外币与非月薪口径后统一测算四分位薪酬。",
+        },
+    ]
+    if deep_probe_enabled and social_security_enabled:
+        hyg_findings.append({
+            "问题类型": "司法记录分类和年报未公示标注",
+            "发现情况": "部分主体存在早年历史被执行记录，且工商年报社保缴费基数与欠缴状态标注为「企业选择不公示」。",
+            "处理方式": "已自动按记录发生时间分列司法记录，并将「企业选择不公示」如实保留为未公示而非误判为社保欠缴。",
+        })
+    elif deep_probe_enabled:
+        hyg_findings.append({
+            "问题类型": "司法记录按时间归类处理",
+            "发现情况": "部分主体存在早年历史被执行记录。",
+            "处理方式": "已自动按记录发生时间分列近12个月新增与历史记录，避免历史旧案混淆当前评估。",
+        })
+    elif social_security_enabled:
+        hyg_findings.append({
+            "问题类型": "年报未公示项如实标注",
+            "发现情况": "工商年报社保缴费基数与欠缴状态标注为「企业选择不公示」。",
+            "处理方式": "已将「企业选择不公示」如实保留为未公示而非误判为社保欠缴。",
+        })
     hygiene = {
         "raw_records": raw_tot,
         "clean_records": cln_tot,
         "dedup_removed": ded_tot,
         "anomaly_count": ano_tot,
         "summary_text": f"共核查 {len(peers)} 家对标企业原始在招岗位 {raw_tot} 条，去重归并 {ded_tot} 条，保留有效岗位 {cln_tot} 条（标注异常字段 {ano_tot} 处），并按统一人民币月薪口径计算 P25/P50/P75/P90 分位。",
-        "findings_and_actions": [
-            {
-                "问题类型": "跨页岗位明细去重与薪酬口径归一",
-                "发现情况": f"从 {len(peers)} 家企业累计采集原始岗位 {raw_tot} 条，检出跨页/重复岗位 {ded_tot} 条，标注异常字段 {ano_tot} 处。",
-                "处理方式": f"已按「职位+城市+日期+薪酬」主键自动去重保留 {cln_tot} 条有效岗位，剔除外币与非月薪口径后统一测算四分位薪酬。",
-            },
-            {
-                "问题类型": "司法记录分类和年报未公示标注",
-                "发现情况": "部分主体存在早年历史被执行记录，且工商年报社保缴费基数与欠缴状态标注为「企业选择不公示」。",
-                "处理方式": "已自动按记录发生时间分列司法记录，并将「企业选择不公示」如实保留为未公示而非误判为社保欠缴。",
-            },
-        ],
+        "findings_and_actions": hyg_findings,
     }
 
     sample_parts = []
@@ -890,19 +920,37 @@ def build_compare_model(
         sample_parts.append(f"{p['short_name']} 有效样本 {p['sample_count']} 条（{source_total}{page_scope}）")
     sample_desc = "；".join(sample_parts)
     attn_points = [
-        "公开性边界：招聘数据源自公开招聘平台发布明细，社保参保人数取自母公司单主体工商年报，非集团合并编制数；企业未公开内部薪酬与非公开校招/猎头岗位不在统计范围内。",
+        (
+            "公开性边界：招聘数据源自公开招聘平台发布明细，社保参保人数取自母公司单主体工商年报，非集团合并编制数；企业未公开内部薪酬与非公开校招/猎头岗位不在统计范围内。"
+            if social_security_enabled
+            else "公开性边界：招聘数据源自公开招聘平台发布明细；企业未公开内部薪酬与非公开校招/猎头岗位不在统计范围内。"
+        ),
         "统计口径分层：在招总人数、近三月岗位数与平台全量均薪取自企业全量招聘统计；P25/中位/P75/P90 薪酬分位与岗位族占比基于多页采样明细清洗推算。",
-        "母公司社保与年报公示口径：大型制造与科技集团普遍存在多地子公司分别参保，母公司单主体参保人数不可直接与集团级在招规模相减；年报标注「企业选择不公示」的缴费/欠缴项均如实披露。",
-        "司法记录与适用场景：司法涉诉严格区分近12个月新增与12个月前历史陈案；本报告服务于人才竞争分析、薪酬定级对标与组织策略研判。",
     ]
+    if social_security_enabled:
+        attn_points.append("母公司社保与年报公示口径：大型制造与科技集团普遍存在多地子公司分别参保，母公司单主体参保人数不可直接与集团级在招规模相减；年报标注「企业选择不公示」的缴费/欠缴项均如实披露。")
+    if deep_probe_enabled:
+        attn_points.append("司法记录与适用场景：司法涉诉严格区分近12个月新增与12个月前历史陈案；本报告服务于人才竞争分析、薪酬定级对标与组织策略研判。")
+    else:
+        attn_points.append("适用场景：本报告服务于人才竞争分析、薪酬定级对标与组织策略研判。")
     if has_position_sample:
         attn_points.append("采样页代表来源结果中的位置。发布日期跨度为样本中最早和最晚的日期，中间时段可能缺少记录。")
+    stat_dims = ["当前在招规模", "近三月岗位发布量", "刷新频次", "平台全量均薪"]
+    if social_security_enabled:
+        stat_dims.append("企业规模")
+    if deep_probe_enabled:
+        stat_dims.extend(["专利结构", "司法涉诉总量"])
+    ref_parts = ["公开招聘平台岗位明细与企业招聘统计画像"]
+    if social_security_enabled:
+        ref_parts.append("工商年报社保参保信息与经营规模评级")
+    if deep_probe_enabled:
+        ref_parts.append("公开专利统计及司法涉诉风险画像")
     caliber_formal = {
         "data_scope": (
-            f"对标主体为「{full_joined}」共 {len(peers)} 家企业；全量统计维度覆盖当前在招规模、近三月岗位发布量、刷新频次、平台全量均薪、企业规模、专利结构及司法涉诉总量；"
+            f"对标主体为「{full_joined}」共 {len(peers)} 家企业；全量统计维度覆盖{'、'.join(stat_dims)}；"
             f"明细抽样维度覆盖多页清洗岗位（{sample_desc}）。"
         ),
-        "reference_basis": "公开招聘平台岗位明细与企业招聘统计画像、工商年报社保参保信息与经营规模评级、公开专利统计及司法涉诉风险画像。",
+        "reference_basis": "、".join(ref_parts) + "。",
         "attention_points": attn_points,
         "attention_text": " ".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
     }
@@ -910,16 +958,17 @@ def build_compare_model(
     # Aggregate peer dual-track risk summary for top-level payload["risk_dual_track"]
     agg_cur: List[Dict[str, Any]] = []
     agg_hist: List[Dict[str, Any]] = []
-    for p in peers:
-        sn = p["short_name"]
-        if p["enforcement_current_12m"] > 0:
-            agg_cur.append({"category": f"{sn}·近12月被执行", "count": p["enforcement_current_12m"], "label": f"近12月新增被执行 {p['enforcement_current_12m']} 条（最新 {p['enforcement_latest_current']}）", "severity": "high"})
-        if p["hearing_current_12m"] > 0 or p["judgment_current_12m"] > 0:
-            agg_cur.append({"category": f"{sn}·近12月涉诉", "count": p["hearing_current_12m"] + p["judgment_current_12m"], "label": f"近期/当年开庭 {p['hearing_current_12m']} 条、近12月裁判 {p['judgment_current_12m']} 份、法院公告 {p['court_annc_current_12m']} 条", "severity": "medium"})
-        if p["enforcement_historical"] > 0:
-            agg_hist.append({"category": f"{sn}·历史被执行", "count": p["enforcement_historical"], "label": f"12月前历史被执行 {p['enforcement_historical']} 条（历史最新 {p['enforcement_latest_historical'] or '-'}，累计 {p['enforcement_total']} 条）"})
-        if p["judgment_historical"] > 0 or p["hearing_historical"] > 0:
-            agg_hist.append({"category": f"{sn}·历史涉诉", "count": p["judgment_historical"] + p["hearing_historical"], "label": f"12月前历史裁判 {p['judgment_historical']} 份、历史案号开庭 {p['hearing_historical']} 条"})
+    if deep_probe_enabled:
+        for p in peers:
+            sn = p["short_name"]
+            if p["enforcement_current_12m"] > 0:
+                agg_cur.append({"category": f"{sn}·近12月被执行", "count": p["enforcement_current_12m"], "label": f"近12月新增被执行 {p['enforcement_current_12m']} 条（最新 {p['enforcement_latest_current']}）", "severity": "high"})
+            if p["hearing_current_12m"] > 0 or p["judgment_current_12m"] > 0:
+                agg_cur.append({"category": f"{sn}·近12月涉诉", "count": p["hearing_current_12m"] + p["judgment_current_12m"], "label": f"近期/当年开庭 {p['hearing_current_12m']} 条、近12月裁判 {p['judgment_current_12m']} 份、法院公告 {p['court_annc_current_12m']} 条", "severity": "medium"})
+            if p["enforcement_historical"] > 0:
+                agg_hist.append({"category": f"{sn}·历史被执行", "count": p["enforcement_historical"], "label": f"12月前历史被执行 {p['enforcement_historical']} 条（历史最新 {p['enforcement_latest_historical'] or '-'}，累计 {p['enforcement_total']} 条）"})
+            if p["judgment_historical"] > 0 or p["hearing_historical"] > 0:
+                agg_hist.append({"category": f"{sn}·历史涉诉", "count": p["judgment_historical"] + p["hearing_historical"], "label": f"12月前历史裁判 {p['judgment_historical']} 份、历史案号开庭 {p['hearing_historical']} 条"})
 
     cut_iso = risk_time_split.cutoff_date(months=12).isoformat()
     agg_dual = {
@@ -930,7 +979,7 @@ def build_compare_model(
         "historical_count": len(agg_hist),
         "current_items": agg_cur,
         "historical_items": agg_hist,
-    }
+    } if deep_probe_enabled else {}
 
     # Compact peer summaries for JSON (exclude duplicated full positions inside each peer; keep in top-level ledger)
     compact_peers = []
@@ -973,7 +1022,13 @@ def build_compare_model(
     }
 
 
-def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, Any]:
+def _wrap_compare_payload(
+    model: Dict[str, Any],
+    *,
+    dry_run: bool,
+    social_security_enabled: bool = True,
+    deep_probe_enabled: bool = True,
+) -> Dict[str, Any]:
     kpis = model["kpis"]
     peers = model["peers"]
     cf = model["caliber_formal"]
@@ -983,11 +1038,28 @@ def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, 
         {"label": "中位薪酬领先主体", "value": f"{kpis['pay_leader_name']}（{kpis['pay_leader_p50']}）", "hint": "基于多页可解析人民币月薪样本中位数"},
         {"label": "累计清洗样本岗位", "value": f"{kpis['combined_sample_jobs']} 条", "hint": "去重归一化后进入分位与结构建模的岗位总数"},
         {"label": "近三月发布岗位合计", "value": f"{kpis['combined_last3m_jobs']:,} 岗", "hint": "全量招聘统计近三月发布岗位总数"},
-        {"label": "发明专利授权领先", "value": f"{kpis['pat_leader_name']}（{kpis['pat_leader_inv']:,} 件）", "hint": "公开有效发明专利授权存量"},
     ]
+    if deep_probe_enabled:
+        metrics.append({"label": "发明专利授权领先", "value": f"{kpis['pat_leader_name']}（{kpis['pat_leader_inv']:,} 件）", "hint": "公开有效发明专利授权存量"})
+    products_list = [
+        {"name": "招聘统计", "product_id": "66b338e274bf098447db7f1b"},
+        {"name": "招聘明细", "product_id": "66b338e274bf098447db7f09"},
+    ]
+    if social_security_enabled:
+        products_list.extend([
+            {"name": "企业经营规模", "product_id": "67189489ae286373219cdd32"},
+            {"name": "社保信息", "product_id": "66a25a5fc9953b6f556f310c"},
+        ])
+    if deep_probe_enabled:
+        products_list.extend([
+            {"name": "专利统计", "product_id": "66d5b7df537c3f61d646c230"},
+            {"name": "司法涉诉风险画像", "product_id": "66bb1aa834d3cd3e43928163"},
+        ])
     pagination = {p["short_name"]: p.get("pagination") or {} for p in peers if p.get("pagination")}
     pop_cnt = sum(1 for p in peers if p["current_count"] > 0 or p["sample_count"] > 0)
-    return {
+    abs_tail = "、公开专利记录及近期和历史司法记录横向比较" if deep_probe_enabled else "横向比较"
+    sum_tail = f"，发明专利存量由「{kpis['pat_leader_name']}」领先（{kpis['pat_leader_inv']:,} 件）" if deep_probe_enabled else ""
+    out = {
         "schema_version": "v2",
         "report_type": REPORT_TYPE,
         "title": f"{model['subject_name']} 多企人才扩张与薪酬竞争力对标报告",
@@ -1001,10 +1073,10 @@ def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, 
             "resolve_reason": "多主体横向对标模式",
         },
         "abstract": sanitize_scope_copy(
-            f"对「{'、'.join(model['full_names'])}」开展多企人才扩张动能、P25/P50/P75/P90 薪酬竞争力、岗位族与城市布局、公开专利记录及近期和历史司法记录横向比较；合计当前在招 {kpis['combined_current_hiring']:,} 人，清洗有效岗位样本 {kpis['combined_sample_jobs']} 条。"
+            f"对「{'、'.join(model['full_names'])}」开展多企人才扩张动能、P25/P50/P75/P90 薪酬竞争力、岗位族与城市布局{abs_tail}；合计当前在招 {kpis['combined_current_hiring']:,} 人，清洗有效岗位样本 {kpis['combined_sample_jobs']} 条。"
         ),
         "summary": sanitize_scope_copy(
-            f"在招体量由「{kpis['vol_leader_name']}」领先（{kpis['vol_leader_count']:,} 人），中位薪酬由「{kpis['pay_leader_name']}」领先（{kpis['pay_leader_p50']}），发明专利存量由「{kpis['pat_leader_name']}」领先（{kpis['pat_leader_inv']:,} 件）。"
+            f"在招体量由「{kpis['vol_leader_name']}」领先（{kpis['vol_leader_count']:,} 人），中位薪酬由「{kpis['pay_leader_name']}」领先（{kpis['pay_leader_p50']}）{sum_tail}。"
         ),
         "executive_summary": [f"【{c['tag']}】{c['title']}：{c['body']}" for c in model["executive_highlights"]],
         "executive_highlights": model["executive_highlights"],
@@ -1014,14 +1086,13 @@ def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, 
             "match_type": "多企全称精准匹配与横向对标",
             "data_scope": cf["data_scope"],
             "reference_basis": cf["reference_basis"],
-            "products": ["招聘统计", "招聘明细", "企业经营规模", "社保信息", "专利统计", "司法涉诉风险画像"],
+            "products": [p["name"] for p in products_list],
             "limit": cf["attention_text"],
         },
         "core_analysis": {
             "scenario_mode": "compare",
             "peer_compare": model,
         },
-        "risk_dual_track": model["risk_dual_track"],
         "representative_records": model["recent_ledger"][:20],
         "insights": [
             {"feature": c["title"], "evidence": c["tag"], "interpretation": c["body"]}
@@ -1030,14 +1101,11 @@ def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, 
         "data_source": {
             "mcp_server": "recruitment-mcp-server",
             "scenario_mode": "compare",
-            "products": [
-                {"name": "招聘统计", "product_id": "66b338e274bf098447db7f1b"},
-                {"name": "招聘明细", "product_id": "66b338e274bf098447db7f09"},
-                {"name": "企业经营规模", "product_id": "67189489ae286373219cdd32"},
-                {"name": "社保信息", "product_id": "66a25a5fc9953b6f556f310c"},
-                {"name": "专利统计", "product_id": "66d5b7df537c3f61d646c230"},
-                {"name": "司法涉诉风险画像", "product_id": "66bb1aa834d3cd3e43928163"},
-            ],
+            "enabled_modules": {
+                "social_security_enabled": bool(social_security_enabled),
+                "deep_probe_enabled": bool(deep_probe_enabled),
+            },
+            "products": products_list,
             "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "dry_run": dry_run,
             "pagination": pagination,
@@ -1050,6 +1118,9 @@ def _wrap_compare_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, 
             },
         },
     }
+    if deep_probe_enabled and model.get("risk_dual_track"):
+        out["risk_dual_track"] = model["risk_dual_track"]
+    return out
 
 
 @paid_call_scope
@@ -1061,6 +1132,8 @@ def collect_compare_payload(
     page_size: int = 50,
     job_strata: Optional[str] = None,
     job_position_bands: Optional[int] = None,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
 ) -> Dict[str, Any]:
     clean_ents = [e.strip() for e in enterprises if e and e.strip()]
     if len(clean_ents) < 2:
@@ -1068,11 +1141,12 @@ def collect_compare_payload(
     snaps = [
         _collect_enterprise_snapshot(ent, keyword_type=keyword_type, max_pages=max_pages,
                                      page_size=page_size, spread_salary_sample=True, job_strata=job_strata,
-                                     job_position_bands=job_position_bands)
+                                     job_position_bands=job_position_bands,
+                                     include_social_security=include_social_security, deep_probe=deep_probe)
         for ent in clean_ents
     ]
-    model = build_compare_model(snaps, dry_run=False)
-    return _wrap_compare_payload(model, dry_run=False)
+    model = build_compare_model(snaps, dry_run=False, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
+    return _wrap_compare_payload(model, dry_run=False, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
 
 
 # --------------------------------------------------------------------------- #
@@ -1083,14 +1157,16 @@ def build_pulse_model(
     snapshot: Mapping[str, Any],
     *,
     dry_run: bool = False,
+    social_security_enabled: bool = True,
+    deep_probe_enabled: bool = True,
 ) -> Dict[str, Any]:
     p = _summarize_peer_metrics(snapshot)
     ent = p["enterprise"]
     sname = p["short_name"]
     positions: List[Dict[str, Any]] = list(p["positions"])
-    ss_hist: List[Dict[str, Any]] = list(p["social_security_history"])
-    pat_trend: List[Dict[str, Any]] = list(p["patent_yearly_trend"])
-    dual = dict(p["risk_dual_track"])
+    ss_hist: List[Dict[str, Any]] = list(p["social_security_history"]) if social_security_enabled else []
+    pat_trend: List[Dict[str, Any]] = list(p["patent_yearly_trend"]) if deep_probe_enabled else []
+    dual = dict(p["risk_dual_track"]) if deep_probe_enabled else {}
 
     # Family detail table (with P50 & P75 per family)
     fam_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1216,7 +1292,9 @@ def build_pulse_model(
             "metric": f"在招 {p['current_count']:,} 人 ｜ 近3月 {p['last3m_jobs']:,} 岗",
             "detail": f"岗位平均刷新周期 {p['update_cycle_display']}；样本覆盖 {p['sample_city_count']} 个城市（画像覆盖 {p['profile_city_count']} 个地点标签），研发技术约占 {p['rd_share_pct']}%、生产制造/供应链约占 {p['mfg_share_pct']}%、涉外/出海岗位 {overseas_cnt} 条。",
         },
-        {
+    ]
+    if social_security_enabled:
+        pillars.append({
             "pillar": "年报社保与经营规模底座",
             "status": f"规模 {p['enterprise_scale']} ｜ 营收 {p['annual_turnover']}",
             "tone": "navy",
@@ -1226,41 +1304,52 @@ def build_pulse_model(
                 + (f"，且 {'、'.join(zero_years)} 年年报填报为 0" if zero_years else "")
                 + "。大型集团用工多由各子公司/事业部主体分别承载，母公司单主体参保数与集团级公开在招规模口径独立。"
             ),
-        },
-        {
-            "pillar": "研发人才 × 专利创新印证",
-            "status": f"总专利 {p['patent_total']:,} 件",
+        })
+    if deep_probe_enabled:
+        pillars.extend([
+            {
+                "pillar": "研发人才 × 专利创新印证",
+                "status": f"总专利 {p['patent_total']:,} 件",
+                "tone": "accent",
+                "metric": f"发明授权 {p['invention_grant_count']:,} 件（占比约 {p['invention_grant_ratio_pct']:.1f}%）",
+                "detail": (
+                    f"样本研发/技术岗占比约 {p['rd_share_pct']}%，P75 月薪达 {p['p75_display']}（P90 达 {p['p90_display']}）；"
+                    + (f"近年度专利申请保持高强度（{pat_tail[-2]['year']} 年合计 {pat_tail[-2]['total']:,} 件），印证扩招具实质技术与产能驱动。" if len(pat_tail) >= 2 else "结合专利存量持续跟踪研发人效。")
+                ),
+            },
+            {
+                "pillar": "司法记录与用工合规",
+                "status": "近12月无新增被执行" if (p["enforcement_current_12m"] == 0 and p["dishonest_count"] == 0 and p["limit_high_count"] == 0) else "需核验近12月新增动态",
+                "tone": "ok" if (p["enforcement_current_12m"] == 0 and p["dishonest_count"] == 0 and p["limit_high_count"] == 0) else "warn",
+                "metric": f"近12月被执行 {p['enforcement_current_12m']} 条 ｜ 历史 {p['enforcement_historical']} 条",
+                "detail": (
+                    f"失信被执行人 {p['dishonest_count']} 条、限制高消费 {p['limit_high_count']} 条；"
+                    + (
+                        f"累计被执行 {p['enforcement_total']} 条中，抽样 {p['enforcement_historical']} 条全部为 12 个月前历史记录（历史最新 {p['enforcement_latest_historical']}），近12月新增为 0 条；"
+                        if p["enforcement_current_12m"] == 0 and p["enforcement_historical"] > 0
+                        else f"近12月新增被执行 {p['enforcement_current_12m']} 条（历史 {p['enforcement_historical']} 条）；"
+                    )
+                    + f"近12月裁判文书 {p['judgment_current_12m']} 份、法院公告 {p['court_annc_current_12m']} 条、近期/当年案号开庭 {p['hearing_current_12m']} 条。"
+                ),
+            },
+        ])
+    else:
+        top_c_txt = "、".join(f"{r['city']}({r['count']}岗)" for r in city_table[:3]) or "-"
+        pillars.append({
+            "pillar": "薪酬分位与核心城市布局",
+            "status": f"中位 {p['p50_display']} ｜ P90 {p['p90_display']}",
             "tone": "accent",
-            "metric": f"发明授权 {p['invention_grant_count']:,} 件（占比约 {p['invention_grant_ratio_pct']:.1f}%）",
-            "detail": (
-                f"样本研发/技术岗占比约 {p['rd_share_pct']}%，P75 月薪达 {p['p75_display']}（P90 达 {p['p90_display']}）；"
-                + (f"近年度专利申请保持高强度（{pat_tail[-2]['year']} 年合计 {pat_tail[-2]['total']:,} 件），印证扩招具实质技术与产能驱动。" if len(pat_tail) >= 2 else "结合专利存量持续跟踪研发人效。")
-            ),
-        },
-        {
-            "pillar": "司法记录与用工合规",
-            "status": "近12月无新增被执行" if (p["enforcement_current_12m"] == 0 and p["dishonest_count"] == 0 and p["limit_high_count"] == 0) else "需核验近12月新增动态",
-            "tone": "ok" if (p["enforcement_current_12m"] == 0 and p["dishonest_count"] == 0 and p["limit_high_count"] == 0) else "warn",
-            "metric": f"近12月被执行 {p['enforcement_current_12m']} 条 ｜ 历史 {p['enforcement_historical']} 条",
-            "detail": (
-                f"失信被执行人 {p['dishonest_count']} 条、限制高消费 {p['limit_high_count']} 条；"
-                + (
-                    f"累计被执行 {p['enforcement_total']} 条中，抽样 {p['enforcement_historical']} 条全部为 12 个月前历史记录（历史最新 {p['enforcement_latest_historical']}），近12月新增为 0 条；"
-                    if p["enforcement_current_12m"] == 0 and p["enforcement_historical"] > 0
-                    else f"近12月新增被执行 {p['enforcement_current_12m']} 条（历史 {p['enforcement_historical']} 条）；"
-                )
-                + f"近12月裁判文书 {p['judgment_current_12m']} 份、法院公告 {p['court_annc_current_12m']} 条、近期/当年案号开庭 {p['hearing_current_12m']} 条。"
-            ),
-        },
-    ]
+            "metric": f"覆盖 {p['sample_city_count']} 城 ｜ P25–P75 {p['p25_display']}–{p['p75_display']}",
+            "detail": f"清洗有效在招样本 {tot_n} 岗中，研发与技术占 {p['rd_share_pct']}%、生产与供应链占 {p['mfg_share_pct']}%；主要分布城市包括 {top_c_txt}。",
+        })
 
-    # Executive Highlights (4 cards mirroring the 4 pillars)
+    # Executive Highlights
     exec_cards = [
         {"tone": pl["tone"], "tag": pl["pillar"], "title": f"{pl['status']}（{pl['metric']}）", "body": pl["detail"]}
         for pl in pillars
     ]
 
-    # 4 Offline ECharts specs
+    # Offline ECharts specs (switch-aware; keep >= 2 recruitment charts even when optional switches are OFF)
     charts: Dict[str, Any] = {
         "family_bar": {
             "type": "bar",
@@ -1268,13 +1357,16 @@ def build_pulse_model(
             "names": [r["family"] for r in fam_table],
             "values": [r["count"] for r in fam_table],
         },
-        "social_security_line": {
+    }
+    if social_security_enabled:
+        charts["social_security_line"] = {
             "type": "line",
             "x": ss_years_x if ss_years_x else ["无公开记录"],
             "series": [{"name": "母公司年报养老参保人数", "data": ss_pension_y if ss_pension_y else [0]}],
             "area": True,
-        },
-        "patent_trend_line": {
+        }
+    if deep_probe_enabled:
+        charts["patent_trend_line"] = {
             "type": "line",
             "x": pat_x if pat_x else ["-"],
             "series": [
@@ -1282,8 +1374,8 @@ def build_pulse_model(
                 {"name": "其中：发明专利", "data": pat_inv_y if pat_inv_y else [0]},
             ],
             "area": False,
-        },
-        "risk_dual_bar": {
+        }
+        charts["risk_dual_bar"] = {
             "type": "bar",
             "names": ["被执行人", "裁判文书", "法院公告", "开庭公告"],
             "series": [
@@ -1296,54 +1388,113 @@ def build_pulse_model(
                     "data": [p["enforcement_historical"], p["judgment_historical"], p["court_annc_historical"], p["hearing_historical"]],
                 },
             ],
-        },
-    }
+        }
+    if len(charts) < 2 and city_table:
+        charts["city_bar"] = {
+            "type": "bar",
+            "orient": "v",
+            "names": [r["city"] for r in city_table[:8]],
+            "values": [r["count"] for r in city_table[:8]],
+        }
+    if len(charts) < 3 and any(p.get(k) for k in ("p25_pay", "p50_pay", "p75_pay", "p90_pay")):
+        charts["salary_quantile_bar"] = {
+            "type": "bar",
+            "orient": "v",
+            "names": ["P25", "中位数(P50)", "P75", "P90", "平台全量均薪"],
+            "values": [
+                int(p["p25_pay"] or 0),
+                int(p["p50_pay"] or 0),
+                int(p["p75_pay"] or 0),
+                int(p["p90_pay"] or 0),
+                int(p["platform_avg_salary"] or 0),
+            ],
+        }
 
     hyg_raw = p["hygiene"]
     raw_c = int(hyg_raw.get("raw_records") or len(positions))
     cln_c = int(hyg_raw.get("clean_records") or len(positions))
     ded_c = int(hyg_raw.get("dedup_removed") or 0)
     ano_c = int(hyg_raw.get("anomaly_count") or 0)
+    pulse_findings = [
+        {
+            "问题类型": "跨页岗位去重与月薪区间规范化",
+            "发现情况": f"采集原始岗位 {raw_c} 条，检出重复条目 {ded_c} 条及字段异常 {ano_c} 处。",
+            "处理方式": f"已去重保留 {cln_c} 条有效在招岗位，排除非人民币及非月薪样本后计算 P25/P50/P75/P90 薪资分位。",
+        },
+    ]
+    if social_security_enabled and deep_probe_enabled:
+        hyg_sum_tail = "；同时完成多年年报未公示项识别与司法风险近12月/历史记录分别列示。"
+        pulse_findings.append({
+            "问题类型": "年报「企业选择不公示」与历史司法陈案防误判处理",
+            "发现情况": (
+                f"工商年报社保缴费基数与欠缴状态为「企业选择不公示」"
+                + (f"（{'、'.join(zero_years)} 年报填报为 0）" if zero_years else "")
+                + f"；司法风险中历史12个月前被执行 {p['enforcement_historical']} 条，近12月新增 {p['enforcement_current_12m']} 条。"
+            ),
+            "处理方式": "欠缴字段已如实保留为「企业选择不公示」避免误报欠缴；司法记录按近12个月切分点严格分离当期动态与历史陈案。",
+        })
+    elif social_security_enabled:
+        hyg_sum_tail = "；同时完成多年度年报未公示项核验与如实标注。"
+        pulse_findings.append({
+            "问题类型": "年报「企业选择不公示」防误判处理",
+            "发现情况": (
+                f"工商年报社保缴费基数与欠缴状态为「企业选择不公示」"
+                + (f"（{'、'.join(zero_years)} 年报填报为 0）" if zero_years else "")
+                + "。"
+            ),
+            "处理方式": "欠缴字段已如实保留为「企业选择不公示」，避免将其误判为社保欠缴。",
+        })
+    elif deep_probe_enabled:
+        hyg_sum_tail = "；同时完成司法风险近12月与历史记录分别列示。"
+        pulse_findings.append({
+            "问题类型": "历史司法陈案按时间归类处理",
+            "发现情况": f"司法风险中历史12个月前被执行 {p['enforcement_historical']} 条，近12月新增 {p['enforcement_current_12m']} 条。",
+            "处理方式": "司法记录按近12个月切分点严格分离当期动态与历史陈案。",
+        })
+    else:
+        hyg_sum_tail = "。"
     hygiene = {
         "raw_records": raw_c,
         "clean_records": cln_c,
         "dedup_removed": ded_c,
         "anomaly_count": ano_c,
-        "summary_text": f"共核查「{sname}」原始在招岗位 {raw_c} 条，去重归并 {ded_c} 条，有效可用 {cln_c} 条（标注异常 {ano_c} 处）；同时完成多年年报未公示项识别与司法风险近12月/历史记录分别列示。",
-        "findings_and_actions": [
-            {
-                "问题类型": "跨页岗位去重与月薪区间规范化",
-                "发现情况": f"采集原始岗位 {raw_c} 条，检出重复条目 {ded_c} 条及字段异常 {ano_c} 处。",
-                "处理方式": f"已去重保留 {cln_c} 条有效在招岗位，排除非人民币及非月薪样本后计算 P25/P50/P75/P90 薪资分位。",
-            },
-            {
-                "问题类型": "年报「企业选择不公示」与历史司法陈案防误判处理",
-                "发现情况": (
-                    f"工商年报社保缴费基数与欠缴状态为「企业选择不公示」"
-                    + (f"（{'、'.join(zero_years)} 年报填报为 0）" if zero_years else "")
-                    + f"；司法风险中历史12个月前被执行 {p['enforcement_historical']} 条，近12月新增 {p['enforcement_current_12m']} 条。"
-                ),
-                "处理方式": "欠缴字段已如实保留为「企业选择不公示」避免误报欠缴；司法记录按近12个月切分点严格分离当期动态与历史陈案。",
-            },
-        ],
+        "summary_text": f"共核查「{sname}」原始在招岗位 {raw_c} 条，去重归并 {ded_c} 条，有效可用 {cln_c} 条（标注异常 {ano_c} 处）{hyg_sum_tail}",
+        "findings_and_actions": pulse_findings,
     }
 
     attn_points = [
         "先导指标边界：公开招聘活跃度通常领先产能释放与营收兑现 3–9 个月，适合作为企业经营扩张/收缩的前置观察信号，但不等同于经审计财务业绩或净增编制。",
-        "母公司参保 vs 集团招聘口径：工商年报参保人数仅反映母公司单一法人主体的参保规模，而公开招聘平台往往归集集团及多地分子公司岗位，两者不可直接相减计算扩编率。",
-        "年报不公示与填报波动说明：若年报社保缴费基数/欠缴标注为「企业选择不公示」或个别年份填报为 0，属法定公开披露边界或填报口径波动，不直接等同于社保欠缴或停保。",
-        "司法记录与案由提示：诉讼画像严格区分近12月新增与12月前历史记录；若需核查劳动争议/劳动合同纠纷细分案由占比，建议结合具体裁判文书原文进一步复核。",
     ]
+    if social_security_enabled:
+        attn_points.extend([
+            "母公司参保 vs 集团招聘口径：工商年报参保人数仅反映母公司单一法人主体的参保规模，而公开招聘平台往往归集集团及多地分子公司岗位，两者不可直接相减计算扩编率。",
+            "年报不公示与填报波动说明：若年报社保缴费基数/欠缴标注为「企业选择不公示」或个别年份填报为 0，属法定公开披露边界或填报口径波动，不直接等同于社保欠缴或停保。",
+        ])
+    else:
+        attn_points.append("样本薪酬与城市分布口径：P25/中位/P75/P90 薪资分位及城市基地占比基于本次清洗有效在招样本计算，不代表企业全员实际薪酬结构。")
+    if deep_probe_enabled:
+        attn_points.append("司法记录与案由提示：诉讼画像严格区分近12月新增与12月前历史记录；若需核查劳动争议/劳动合同纠纷细分案由占比，建议结合具体裁判文书原文进一步复核。")
     upstream = p["salary_upstream_total"]
     sample_scope = f"公开记录总量 {upstream:,} 条" if upstream is not None else "公开记录总量未披露"
     if group_scope := disclose_job_strata(p["pagination"]):
         sample_scope += f"，{group_scope}"
+    scope_extras: List[str] = []
+    if social_security_enabled:
+        scope_extras.append(f"多年度工商年报社保（覆盖 {len(ss_rows)} 个公开年报年度）、经营规模评级")
+    if deep_probe_enabled:
+        scope_extras.append(f"历年专利统计（{p['patent_total']:,} 件）及按时间归类的司法记录")
+    ref_parts_p = ["公开招聘平台岗位明细与统计画像"]
+    if social_security_enabled:
+        ref_parts_p.append("多年度企业工商年报社保公示与经营规模评级")
+    if deep_probe_enabled:
+        ref_parts_p.append("公开专利申请与授权趋势统计、司法涉诉风险画像")
     caliber_formal = {
         "data_scope": (
-            f"监测主体为「{ent}」；整合全量招聘态势（当前在招 {p['current_count']:,} 人、近三月 {p['last3m_jobs']:,} 岗）、在招岗位清洗样本（{cln_c} 条 / {sample_scope}）、"
-            f"多年度工商年报社保（覆盖 {len(ss_rows)} 个公开年报年度）、经营规模评级、历年专利统计（{p['patent_total']:,} 件）及按时间归类的司法记录。"
+            f"监测主体为「{ent}」；整合全量招聘态势（当前在招 {p['current_count']:,} 人、近三月 {p['last3m_jobs']:,} 岗）、在招岗位清洗样本（{cln_c} 条 / {sample_scope}）"
+            + ("、" + "、".join(scope_extras) if scope_extras else "")
+            + "。"
         ),
-        "reference_basis": "公开招聘平台岗位明细与统计画像、多年度企业工商年报社保公示与经营规模评级、公开专利申请与授权趋势统计、司法涉诉风险画像。",
+        "reference_basis": "、".join(ref_parts_p) + "。",
         "attention_points": attn_points,
         "attention_text": " ".join(f"{i}. {pt}" for i, pt in enumerate(attn_points, start=1)),
     }
@@ -1371,20 +1522,55 @@ def build_pulse_model(
     }
 
 
-def _wrap_pulse_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, Any]:
+def _wrap_pulse_payload(
+    model: Dict[str, Any],
+    *,
+    dry_run: bool,
+    social_security_enabled: bool = True,
+    deep_probe_enabled: bool = True,
+) -> Dict[str, Any]:
     ps = model["peer_summary"]
     ent = model["enterprise"]
     cf = model["caliber_formal"]
     metrics = [
         {"label": "当前在招人数", "value": f"{ps['current_count']:,} 人", "hint": f"近三月发布 {ps['last3m_jobs']:,} 岗，平均刷新 {ps['update_cycle_display']}"},
         {"label": "样本月薪中位数", "value": ps["p50_display"], "hint": f"P25–P75：{ps['p25_display']}–{ps['p75_display']}；P90：{ps['p90_display']}"},
-        {"label": "母公司年报参保", "value": ps["social_security_display"], "hint": f"欠缴披露：{ps['social_security_arrears_display']}；企业规模 {ps['enterprise_scale']}"},
-        {"label": "近12月新增被执行", "value": f"{ps['enforcement_current_12m']} 条", "hint": f"12月前历史被执行 {ps['enforcement_historical']} 条（累计 {ps['enforcement_total']} 条）；失信/限高 0 条"},
-        {"label": "公开专利总量", "value": f"{ps['patent_total']:,} 件", "hint": f"其中发明授权 {ps['invention_grant_count']:,} 件（约 {ps['invention_grant_ratio_pct']:.1f}%）"},
-        {"label": "清洗有效在招样本", "value": f"{ps['sample_count']} 条", "hint": f"覆盖 {ps['sample_city_count']} 个城市，研发岗约占 {ps['rd_share_pct']}%"},
     ]
+    if social_security_enabled:
+        metrics.append({"label": "母公司年报参保", "value": ps["social_security_display"], "hint": f"欠缴披露：{ps['social_security_arrears_display']}；企业规模 {ps['enterprise_scale']}"})
+    if deep_probe_enabled:
+        metrics.extend([
+            {"label": "近12月新增被执行", "value": f"{ps['enforcement_current_12m']} 条", "hint": f"12月前历史被执行 {ps['enforcement_historical']} 条（累计 {ps['enforcement_total']} 条）；失信/限高 0 条"},
+            {"label": "公开专利总量", "value": f"{ps['patent_total']:,} 件", "hint": f"其中发明授权 {ps['invention_grant_count']:,} 件（约 {ps['invention_grant_ratio_pct']:.1f}%）"},
+        ])
+    metrics.append({"label": "清洗有效在招样本", "value": f"{ps['sample_count']} 条", "hint": f"覆盖 {ps['sample_city_count']} 个城市，研发岗约占 {ps['rd_share_pct']}%"})
+    products_list = [
+        {"name": "招聘统计", "product_id": "66b338e274bf098447db7f1b"},
+        {"name": "招聘明细", "product_id": "66b338e274bf098447db7f09"},
+    ]
+    cal_prods = ["招聘统计", "招聘明细"]
+    if social_security_enabled:
+        products_list.extend([
+            {"name": "企业经营规模", "product_id": "67189489ae286373219cdd32"},
+            {"name": "社保信息", "product_id": "66a25a5fc9953b6f556f310c"},
+        ])
+        cal_prods.extend(["企业经营规模", "多年度社保信息"])
+    if deep_probe_enabled:
+        products_list.extend([
+            {"name": "专利统计", "product_id": "66d5b7df537c3f61d646c230"},
+            {"name": "司法涉诉风险画像", "product_id": "66bb1aa834d3cd3e43928163"},
+        ])
+        cal_prods.extend(["专利统计", "司法涉诉风险画像"])
     pag = {ent: ps.get("pagination") or {}} if ps.get("pagination") else {}
-    return {
+    abs_bits = []
+    if social_security_enabled:
+        abs_bits.append("多年度社保参保人数")
+    if deep_probe_enabled:
+        abs_bits.append(f"{ps['patent_total']:,} 件专利创新曲线及近12月/历史司法记录校验")
+    abs_tail = ("；结合" + "、".join(abs_bits) + "，综合研判经营与用工健康度。") if abs_bits else "；结合岗位族结构与基地城市分布研判用工扩张态势。"
+    sum_tail = "；当前和历史司法记录分别列示，失信及限高以已查记录为准。" if deep_probe_enabled else "，核心岗位与区域分布结构清晰。"
+    match_t = "企业全称精准匹配 · 经营脉搏四维先行监测" if (social_security_enabled and deep_probe_enabled) else "企业全称精准匹配 · 经营脉搏先行监测"
+    out = {
         "schema_version": "v2",
         "report_type": REPORT_TYPE,
         "title": f"{ent} 企业经营脉搏与用工健康度先行监测报告",
@@ -1398,27 +1584,26 @@ def _wrap_pulse_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, An
             "resolve_reason": "企业经营脉搏先行监测模式",
         },
         "abstract": sanitize_scope_copy(
-            f"围绕「{ent}」构建经营脉搏先行监测视图：当前全量在招 {ps['current_count']:,} 人（刷新周期 {ps['update_cycle_display']}），清洗有效样本 {ps['sample_count']} 岗，月薪中位数 {ps['p50_display']}；结合多年度社保参保人数、{ps['patent_total']:,} 件专利创新曲线及近12月/历史司法记录校验，综合研判经营与用工健康度。"
+            f"围绕「{ent}」构建经营脉搏先行监测视图：当前全量在招 {ps['current_count']:,} 人（刷新周期 {ps['update_cycle_display']}），清洗有效样本 {ps['sample_count']} 岗，月薪中位数 {ps['p50_display']}{abs_tail}"
         ),
         "summary": sanitize_scope_copy(
-            f"「{model['short_name']}」当前处于「{model['hiring_temperature']}」状态，研发与制造双轮驱动特征清晰；当前和历史司法记录分别列示，失信及限高以已查记录为准。"
+            f"「{model['short_name']}」当前处于「{model['hiring_temperature']}」状态，研发与制造双轮驱动特征清晰{sum_tail}"
         ),
         "executive_summary": [f"【{c['tag']}】{c['title']}：{c['body']}" for c in model["executive_highlights"]],
         "executive_highlights": model["executive_highlights"],
         "metrics": metrics,
         "caliber": {
             "match_target": ent,
-            "match_type": "企业全称精准匹配 · 经营脉搏四维先行监测",
+            "match_type": match_t,
             "data_scope": cf["data_scope"],
             "reference_basis": cf["reference_basis"],
-            "products": ["招聘统计", "招聘明细", "企业经营规模", "多年度社保信息", "专利统计", "司法涉诉风险画像"],
+            "products": cal_prods,
             "limit": cf["attention_text"],
         },
         "core_analysis": {
             "scenario_mode": "pulse",
             "operating_pulse": model,
         },
-        "risk_dual_track": model["risk_dual_track"],
         "representative_records": model["positions"][:20],
         "insights": [
             {"feature": c["title"], "evidence": c["tag"], "interpretation": c["body"]}
@@ -1427,14 +1612,11 @@ def _wrap_pulse_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, An
         "data_source": {
             "mcp_server": "recruitment-mcp-server",
             "scenario_mode": "pulse",
-            "products": [
-                {"name": "招聘统计", "product_id": "66b338e274bf098447db7f1b"},
-                {"name": "招聘明细", "product_id": "66b338e274bf098447db7f09"},
-                {"name": "企业经营规模", "product_id": "67189489ae286373219cdd32"},
-                {"name": "社保信息", "product_id": "66a25a5fc9953b6f556f310c"},
-                {"name": "专利统计", "product_id": "66d5b7df537c3f61d646c230"},
-                {"name": "司法涉诉风险画像", "product_id": "66bb1aa834d3cd3e43928163"},
-            ],
+            "enabled_modules": {
+                "social_security_enabled": bool(social_security_enabled),
+                "deep_probe_enabled": bool(deep_probe_enabled),
+            },
+            "products": products_list,
             "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "dry_run": dry_run,
             "pagination": pag,
@@ -1447,6 +1629,9 @@ def _wrap_pulse_payload(model: Dict[str, Any], *, dry_run: bool) -> Dict[str, An
             },
         },
     }
+    if deep_probe_enabled and model.get("risk_dual_track"):
+        out["risk_dual_track"] = model["risk_dual_track"]
+    return out
 
 
 @paid_call_scope
@@ -1458,6 +1643,8 @@ def collect_pulse_payload(
     page_size: int = 50,
     job_strata: Optional[str] = None,
     job_position_bands: Optional[int] = None,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
 ) -> Dict[str, Any]:
     ent = (enterprise or "").strip()
     if not ent:
@@ -1470,16 +1657,30 @@ def collect_pulse_payload(
         ss_years=("2025", "2024", "2023", "2022", "2021"),
         job_strata=job_strata,
         job_position_bands=job_position_bands,
+        include_social_security=include_social_security,
+        deep_probe=deep_probe,
     )
-    model = build_pulse_model(snap, dry_run=False)
-    return _wrap_pulse_payload(model, dry_run=False)
+    model = build_pulse_model(snap, dry_run=False, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
+    return _wrap_pulse_payload(model, dry_run=False, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
 
 
 # --------------------------------------------------------------------------- #
 # Dry-Run Builders (Zero External Calls)
 # --------------------------------------------------------------------------- #
 
-def _mock_snapshot(ent: str, *, cur: int, sal_mid: int, rd_n: int, mfg_n: int, sales_n: int, inv_grant: int, hist_enf: int) -> Dict[str, Any]:
+def _mock_snapshot(
+    ent: str,
+    *,
+    cur: int,
+    sal_mid: int,
+    rd_n: int,
+    mfg_n: int,
+    sales_n: int,
+    inv_grant: int,
+    hist_enf: int,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
+) -> Dict[str, Any]:
     today = dt.date.today().isoformat()
     cities = ["深圳市", "上海市", "西安市", "合肥市", "苏州市", "宁德市"]
     jobs: List[Dict[str, Any]] = []
@@ -1549,8 +1750,8 @@ def _mock_snapshot(ent: str, *, cur: int, sal_mid: int, rd_n: int, mfg_n: int, s
         "salary_pagination": {"pages_fetched": 1, "rows_scanned": len(jobs), "upstream_total": cur * 2},
         "raw_jobs": jobs,
         "hygiene": {"raw_records": len(jobs), "clean_records": len(jobs), "dedup_removed": 0, "anomaly_count": 0},
-        "business_scale": {"available": True, "enterprise_scale": "10000人以上", "annual_turnover": "10亿以上"},
-        "social_security_history": ss_hist,
+        "business_scale": {"available": True, "enterprise_scale": "10000人以上", "annual_turnover": "10亿以上"} if include_social_security else {"available": False, "enterprise_scale": "-", "annual_turnover": "-"},
+        "social_security_history": ss_hist if include_social_security else [],
         "probe": {
             "probed": True,
             "patent_total": inv_grant * 3,
@@ -1581,11 +1782,16 @@ def _mock_snapshot(ent: str, *, cur: int, sal_mid: int, rd_n: int, mfg_n: int, s
             "dishonest_count": 0,
             "limit_high_count": 0,
             "risk_dual_track": dual,
-        },
+        } if deep_probe else {"probed": False},
     }
 
 
-def build_dry_run_compare_payload(enterprises: Sequence[str]) -> Dict[str, Any]:
+def build_dry_run_compare_payload(
+    enterprises: Sequence[str],
+    *,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
+) -> Dict[str, Any]:
     ents = [e.strip() for e in enterprises if e and e.strip()] or ["示例车企股份有限公司", "示例科技技术有限公司", "示例新能源科技有限公司"]
     presets = [
         (32000, 18000, 10, 8, 4, 8200, 6),
@@ -1595,12 +1801,19 @@ def build_dry_run_compare_payload(enterprises: Sequence[str]) -> Dict[str, Any]:
     snaps = []
     for idx, ent in enumerate(ents):
         cur, sal, rd, mfg, sls, inv, enf = presets[idx % len(presets)]
-        snaps.append(_mock_snapshot(ent, cur=cur, sal_mid=sal, rd_n=rd, mfg_n=mfg, sales_n=sls, inv_grant=inv, hist_enf=enf))
-    model = build_compare_model(snaps, dry_run=True)
-    return _wrap_compare_payload(model, dry_run=True)
+        snaps.append(_mock_snapshot(ent, cur=cur, sal_mid=sal, rd_n=rd, mfg_n=mfg, sales_n=sls, inv_grant=inv, hist_enf=enf,
+                                    include_social_security=include_social_security, deep_probe=deep_probe))
+    model = build_compare_model(snaps, dry_run=True, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
+    return _wrap_compare_payload(model, dry_run=True, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
 
 
-def build_dry_run_pulse_payload(enterprise: str = "示例新能源股份有限公司") -> Dict[str, Any]:
-    snap = _mock_snapshot(enterprise or "示例新能源股份有限公司", cur=32000, sal_mid=18500, rd_n=12, mfg_n=10, sales_n=4, inv_grant=8200, hist_enf=6)
-    model = build_pulse_model(snap, dry_run=True)
-    return _wrap_pulse_payload(model, dry_run=True)
+def build_dry_run_pulse_payload(
+    enterprise: str = "示例新能源股份有限公司",
+    *,
+    include_social_security: bool = True,
+    deep_probe: bool = True,
+) -> Dict[str, Any]:
+    snap = _mock_snapshot(enterprise or "示例新能源股份有限公司", cur=32000, sal_mid=18500, rd_n=12, mfg_n=10, sales_n=4, inv_grant=8200, hist_enf=6,
+                          include_social_security=include_social_security, deep_probe=deep_probe)
+    model = build_pulse_model(snap, dry_run=True, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)
+    return _wrap_pulse_payload(model, dry_run=True, social_security_enabled=include_social_security, deep_probe_enabled=deep_probe)

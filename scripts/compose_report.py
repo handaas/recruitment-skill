@@ -235,7 +235,7 @@ def _set_date_scope(plan: Dict[str, Any], date_start: str = "", date_end: str = 
             native_trend_period = (plan["topics"] == ["trend"] and not warnings and not other_period
                                    and re.search(r"(?:最近|过去|近)(?:三|3)个?月", text))
             if (date_start or date_end or warnings or other_period) and not native_trend_period:
-                plan["warnings"].append("所选企业汇总不支持所问时间范围，未按发布日期筛选；趋势接口仅提供当前和近三个月汇总。")
+                plan["warnings"].append("所选企业汇总不支持所问时间范围，未按发布日期筛选；招聘趋势统计仅提供当前和近三个月汇总。")
             date_start = date_end = ""
     for value in (date_start, date_end):
         if value and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) or _published_date(value) is None):
@@ -253,7 +253,7 @@ def _set_date_scope(plan: Dict[str, Any], date_start: str = "", date_end: str = 
             f"请求发布日期范围：{date_start or '不限起日'} 至 {date_end or '不限止日'}（含边界）。"
             "公开数据源不支持日期筛选且未承诺排序，仅对已读取明细本地过滤；缺失或无法解析日期的记录不纳入该窗口，企业汇总仍保持原口径。")
         if not paged:
-            plan["warnings"].append("本次仅查询企业汇总，未查询职位明细，不能应用上述发布日期窗口；趋势接口仍仅为当前和近三个月口径。")
+            plan["warnings"].append("本次仅查询企业汇总，未查询职位明细，不能应用上述发布日期窗口；招聘趋势统计仍仅为当前和近三个月口径。")
     elif paged:
         plan["warnings"].append("未指定可识别的单一日期窗口，明细按数据源可用时期采集，未擅自限定为最近90天等时间范围。")
 
@@ -354,7 +354,7 @@ def _focus_plan(question: str, focus: Optional[Sequence[str]], view: str,
             tools.append(tool)
     warnings = []
     if re.search(r"同比|环比|逐月|月度|按月|历年|历史序列", intent_text):
-        warnings.append("趋势接口仅提供当前及近三个月汇总，不提供逐月序列，无法计算同比或环比。")
+        warnings.append("招聘趋势统计仅提供当前及近三个月汇总，不提供逐月序列，无法计算同比或环比。")
     if re.search(r"年薪|年收入", intent_text):
         warnings.append("职位薪酬为所返回的月薪区间，不能据此计算或承诺年薪。")
     if re.search(r"(?:高于|低于|超过|不少于|至少|大于|小于)\s*[0-9]|[0-9]+\s*[kK万千]?(?:以上|以下)", intent_text):
@@ -1234,7 +1234,9 @@ def build_dry_run_payload(raw: str, keyword_type: str, question: str = "", city:
                           job_keyword: str = "", page_size: int = 50,
                           view: str = "statistics", focus: Optional[Sequence[str]] = None,
                           sample_size: Optional[int] = None, max_pages: Optional[int] = None,
-                          date_start: str = "", date_end: str = "") -> Dict[str, Any]:
+                          date_start: str = "", date_end: str = "",
+                          include_social_security: bool = True,
+                          deep_probe: bool = True) -> Dict[str, Any]:
     """Run the same routing and filtering as live mode on clearly marked sample data."""
     try:
         sample = load_json_file(SAMPLE_PATH)
@@ -1279,11 +1281,15 @@ def build_dry_run_payload(raw: str, keyword_type: str, question: str = "", city:
     subject = build_subject(raw, resolve_enterprise_name(raw, keyword_type), keyword_type)
     ss_sample = None
     bs_sample = None
-    if plan["topics"] == ["full"] and "salary" not in plan.get("excluded", []):
-        ss_sample = {"year": "2025（样例）", "oldAgeInsuranceNum": 860, "medicalInsuranceNum": 858,
+    if include_social_security and plan["topics"] == ["full"] and "salary" not in plan.get("excluded", []):
+        ss_sample = {"year": "2025", "oldAgeInsuranceNum": 860, "medicalInsuranceNum": 858,
                      "unemploymentInsuranceNum": 850, "employmentInjuryInsuranceNum": 860, "maternityInsuranceNum": 855}
-        bs_sample = {"enterpriseScale": "500-999人（样例）", "annualTurnover": "1亿-5亿元（样例）"}
-    return _report_from_calls(subject, calls, plan, dry_run=True, social_security=ss_sample, business_scale=bs_sample)
+        bs_sample = {"enterpriseScale": "500-999人", "annualTurnover": "1亿-5亿元"}
+    return _report_from_calls(
+        subject, calls, plan, dry_run=True,
+        social_security=ss_sample, business_scale=bs_sample,
+        social_security_enabled=include_social_security, deep_probe_enabled=deep_probe,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1495,7 +1501,7 @@ def _collect_pages(tool: str, args: Mapping[str, Any], plan: Dict[str, Any]) -> 
     elif reason == "total_changed":
         plan["warnings"].append(f"翻页期间公开记录总量从 {total} 变为 {info['latest_total']}，本次未形成同一总量下的完整采集。")
     elif reason == "missing_total":
-        plan["warnings"].append("明细接口未返回有效 total，不能计算总页数或宣称采集完整，已停止继续调用。")
+        plan["warnings"].append("职位明细来源未返回有效 total，不能计算总页数或宣称采集完整，已停止继续调用。")
     elif reason == "count_mismatch":
         plan["warnings"].append(f"有效返回量 {info['rows_accepted']} 超过公开记录总量 {total}，数量不一致，不标记为完整。")
     elif reason in ("total_exhausted", "empty_page") and target is not None and matched < target:
@@ -1567,7 +1573,8 @@ def _select_core(core: Mapping[str, Any], plan: Mapping[str, Any]) -> Dict[str, 
 
 
 def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], plan: Mapping[str, Any], *,
-                       dry_run: bool, social_security: Any = None, business_scale: Any = None) -> Dict[str, Any]:
+                       dry_run: bool, social_security: Any = None, business_scale: Any = None,
+                       social_security_enabled: bool = True, deep_probe_enabled: bool = True) -> Dict[str, Any]:
     date_start, date_end = plan.get("date_start", ""), plan.get("date_end", "")
     has_filters = bool(plan["city"] or plan["job_keyword"] or date_start or date_end)
     filtered = {tool: _filter_page(payload, plan["city"], plan["job_keyword"], date_start, date_end)
@@ -1601,15 +1608,25 @@ def _report_from_calls(subject: Mapping[str, Any], calls: Mapping[str, Any], pla
         products.append(PRODUCT_STATISTICS)
     if any(t in calls for t in (T_SALARY, T_JOB_SEARCH)) or (T_DEMAND in calls and plan["view"] == "details"):
         products.append(PRODUCT_DETAILS)
-    if social_security is not None and not _is_api_error(social_security):
+    if social_security_enabled and social_security is not None and not _is_api_error(social_security):
         products.append(PRODUCT_SOCIAL_SECURITY)
-    if business_scale is not None and not _is_api_error(business_scale):
+    if social_security_enabled and business_scale is not None and not _is_api_error(business_scale):
         products.append(PRODUCT_BUSINESS_SCALE)
     report = _assemble(subject, core, metrics, dry_run=dry_run, plan=plan, products=products)
-    model = build_labor_cost_model(report, social_security=social_security, business_scale=business_scale)
-    if social_security is not None:
+    report.setdefault("data_source", {})["enabled_modules"] = {
+        "social_security_enabled": bool(social_security_enabled),
+        "deep_probe_enabled": bool(deep_probe_enabled),
+    }
+    model = build_labor_cost_model(
+        report,
+        social_security=social_security if social_security_enabled else None,
+        business_scale=business_scale if social_security_enabled else None,
+        social_security_enabled=social_security_enabled,
+        deep_probe_enabled=deep_probe_enabled,
+    )
+    if social_security_enabled and social_security is not None:
         model["social_security_raw"] = social_security
-    if business_scale is not None:
+    if social_security_enabled and business_scale is not None:
         model["business_scale_raw"] = business_scale
     report["core_analysis"]["labor_cost_model"] = model
     if core.get("benefit_label_quality"):
@@ -1709,18 +1726,22 @@ def build_payload(raw: str, keyword_type: str, view: str, page_size: int, questi
         if T_BUSINESS_SCALE in avail:
             business_scale = _safe_call(T_BUSINESS_SCALE, mk_args)
     subject = build_subject(raw, resolved, keyword_type)
-    report = _report_from_calls(subject, calls, plan, dry_run=False, social_security=social_security, business_scale=business_scale)
+    report = _report_from_calls(
+        subject, calls, plan, dry_run=False,
+        social_security=social_security, business_scale=business_scale,
+        social_security_enabled=bool(include_social_security), deep_probe_enabled=bool(deep_probe),
+    )
     core = report.setdefault("core_analysis", {})
     # First-step hygiene cleaning across collected job records
     raw_jobs = core.get("job_records") or core.get("salary_records") or []
     cleaned_jobs, hyg = clean_job_records(raw_jobs)
     if "job_records" in core and isinstance(core["job_records"], list):
         core["job_records"] = cleaned_jobs
-    model = build_labor_cost_model(report)
+    model = build_labor_cost_model(report, social_security_enabled=bool(include_social_security), deep_probe_enabled=bool(deep_probe))
     core["labor_cost_model"] = model
     probe_res = probe_recruitment_cross(enterprise) if (deep_probe and probe_top > 0) else None
     core["recruitment_forensics"] = build_recruitment_forensics(
-        model, probe_result=probe_res, deep_probe_enabled=bool(deep_probe), dry_run=False
+        model, probe_result=probe_res, deep_probe_enabled=bool(deep_probe), social_security_enabled=bool(include_social_security), dry_run=False
     )
     if isinstance(probe_res, dict) and isinstance(probe_res.get("risk_dual_track"), dict):
         dual = probe_res["risk_dual_track"]
@@ -1785,11 +1806,12 @@ def main() -> None:
         if dry_run:
             payload = build_dry_run_payload(args.enterprise, args.keyword_type, args.question, args.city,
                                             args.job_keyword, page_size, args.view, args.focus, args.sample_size, args.max_pages,
-                                            args.date_start, args.date_end)
-            model = build_labor_cost_model(payload)
+                                            args.date_start, args.date_end,
+                                            include_social_security=ss_on, deep_probe=deep_on)
+            model = build_labor_cost_model(payload, social_security_enabled=ss_on, deep_probe_enabled=deep_on)
             payload.setdefault("core_analysis", {})["labor_cost_model"] = model
             payload["core_analysis"]["recruitment_forensics"] = build_recruitment_forensics(
-                model, deep_probe_enabled=deep_on, dry_run=True
+                model, deep_probe_enabled=deep_on, social_security_enabled=ss_on, dry_run=True
             )
             if deep_on:
                 import risk_time_split

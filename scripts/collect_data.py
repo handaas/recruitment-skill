@@ -43,6 +43,9 @@ def main() -> None:
     mode_grp = parser.add_mutually_exclusive_group()
     mode_grp.add_argument("--dry-run", action="store_true", help="使用内置样例演练（默认，不调用真实接口）")
     mode_grp.add_argument("--live", action="store_true", help="连接实时数据源执行真实采集")
+    parser.add_argument("--include-social-security", action="store_true", default=True, help="全维度/脉搏/对标查询时附带年报社保与经营规模底座（默认开启）")
+    parser.add_argument("--no-social-security", action="store_false", dest="include_social_security", help="关闭年报社保与经营规模探测（交付物彻底省略社保板块与口径术语）")
+    parser.add_argument("--no-deep-probe", action="store_true", help="关闭司法涉诉/劳资争议与专利研发关联核对（交付物彻底省略对应板块与口径术语）")
     parser.add_argument("--output", help="Output data.json path")
     parser.add_argument("--output-dir", help="Output directory (writes data.json inside)")
     parser.add_argument("--build", action="store_true", help="Compile confirmed V3 deliverables immediately after collection")
@@ -60,6 +63,8 @@ def main() -> None:
 
     scen_mode = "compare" if args.compare.strip() else args.mode
     dry_run = not args.live
+    ss_on = bool(args.include_social_security)
+    deep_on = not bool(args.no_deep_probe)
     job_strata = None if args.job_strata == "off" else args.job_strata
     if args.job_position_bands is not None:
         from recruitment_scenarios import validate_job_position_bands
@@ -74,22 +79,24 @@ def main() -> None:
         from recruitment_scenarios import build_dry_run_compare_payload, collect_compare_payload
         ents = _split_enterprises(args.compare or args.enterprise)
         if dry_run:
-            data = build_dry_run_compare_payload(ents)
+            data = build_dry_run_compare_payload(ents, include_social_security=ss_on, deep_probe=deep_on)
         else:
             mp = args.max_pages if args.max_pages is not None else 4
             data = collect_compare_payload(ents, keyword_type=args.keyword_type, max_pages=mp,
                                            page_size=args.page_size, job_strata=job_strata,
-                                           job_position_bands=args.job_position_bands)
+                                           job_position_bands=args.job_position_bands,
+                                           include_social_security=ss_on, deep_probe=deep_on)
     elif scen_mode == "pulse":
         from recruitment_scenarios import build_dry_run_pulse_payload, collect_pulse_payload
         ent = args.enterprise.strip() or "示例新能源股份有限公司"
         if dry_run:
-            data = build_dry_run_pulse_payload(ent)
+            data = build_dry_run_pulse_payload(ent, include_social_security=ss_on, deep_probe=deep_on)
         else:
             mp = args.max_pages if args.max_pages is not None else 6
             data = collect_pulse_payload(ent, keyword_type=args.keyword_type, max_pages=mp,
                                          page_size=args.page_size, job_strata=job_strata,
-                                         job_position_bands=args.job_position_bands)
+                                         job_position_bands=args.job_position_bands,
+                                         include_social_security=ss_on, deep_probe=deep_on)
     else:
         collector = script_dir / "compose_report.py"
         cmd: List[str] = [sys.executable, str(collector)]
@@ -102,6 +109,10 @@ def main() -> None:
             cmd.extend(["--job-strata", job_strata])
         if args.job_position_bands is not None:
             cmd.extend(["--job-position-bands", str(args.job_position_bands)])
+        if not ss_on:
+            cmd.append("--no-social-security")
+        if not deep_on:
+            cmd.append("--no-deep-probe")
         if args.live:
             cmd.append("--live")
         elif args.dry_run:

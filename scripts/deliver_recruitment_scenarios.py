@@ -35,10 +35,35 @@ from static_charts import embed_static_charts
 from v2_visual_kit import (
     DOMAIN_GLOSSARY,
     V2_ENHANCE_CSS,
+    get_domain_glossary,
     highlight_conclusion_html,
     highlight_conclusion_markdown,
     sanitize_scope_copy,
 )
+
+
+def _enabled_flags(payload: Mapping[str, Any]) -> Tuple[bool, bool]:
+    ds = payload.get("data_source") if isinstance(payload.get("data_source"), Mapping) else {}
+    en = ds.get("enabled_modules") if isinstance(ds.get("enabled_modules"), Mapping) else {}
+    core = payload.get("core_analysis") if isinstance(payload.get("core_analysis"), Mapping) else {}
+    rf = core.get("recruitment_forensics") if isinstance(core.get("recruitment_forensics"), Mapping) else {}
+    ss_on = bool(en.get("social_security_enabled", rf.get("social_security_enabled", True)))
+    deep_on = bool(en.get("deep_probe_enabled", rf.get("deep_probe_enabled", True)))
+    return ss_on, deep_on
+
+
+def _get_scenario_glossary(mode: str, payload: Mapping[str, Any]) -> List[Tuple[str, str]]:
+    ss_on, deep_on = _enabled_flags(payload)
+    if mode not in _SCENARIO_GLOSSARY:
+        return get_domain_glossary(payload)
+    out: List[Tuple[str, str]] = []
+    for term, defn in _SCENARIO_GLOSSARY[mode]:
+        if not ss_on and any(k in term for k in ("社保", "参保", "不公示")):
+            continue
+        if not deep_on and any(k in term for k in ("专利", "司法")):
+            continue
+        out.append((term, defn))
+    return out
 
 # --------------------------------------------------------------------------- #
 # Scenario glossaries & styling palettes
@@ -401,12 +426,13 @@ tbody tr:nth-child(even){{background:rgba(148,163,184,.05);}}
 def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
     core = payload.get("core_analysis") or {}
     ds = payload.get("data_source") or {}
+    ss_on, deep_on = _enabled_flags(payload)
     m = core.get("peer_compare") or {}
     peers: List[Dict[str, Any]] = list(m.get("peers") or [])
     ledger: List[Dict[str, Any]] = list(m.get("recent_ledger") or [])
     kpis = m.get("kpis") or {}
     charts = m.get("charts") or {}
-    dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
+    dual = (payload.get("risk_dual_track") or m.get("risk_dual_track") or {}) if deep_on else {}
     gen_date = str(ds.get("generated_at") or "")[:10] or "-"
     sname = str(m.get("subject_name") or (payload.get("subject") or {}).get("enterprise") or "多企人才对标")
 
@@ -421,9 +447,10 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
     blocks.append(_exec_strip_html(m.get("executive_highlights") or [], gen_date, "多企人才与薪酬核心研判"))
 
     # 01 Caliber
+    cal_sub = "明确对标主体范围、全量招聘统计与多页清洗样本分层口径" + ("及年报社保边界" if ss_on else "")
     blocks.append(
         '<section class="card" id="sec-caliber">'
-        + _sh("口径与边界", "明确对标主体范围、全量招聘统计与多页清洗样本分层口径及年报社保边界", "数据范围 · 参考依据 · 注意事项")
+        + _sh("口径与边界", cal_sub, "数据范围 · 参考依据 · 注意事项")
         + _caliber_bento_html(m.get("caliber_formal") or {})
         + '</section>'
     )
@@ -437,35 +464,41 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
     )
 
     # 03 KPI Strip + Peer Matrix + 4 Charts
-    kpi_html = (
-        '<div class="kpi-grid">'
-        f'<div class="kpi"><div class="label">参与对标企业 / 合计在招</div><div class="val">{kpis.get("peer_count", len(peers))} 家 · {int(kpis.get("combined_current_hiring") or 0):,} 人</div><div class="hint">近三月发布岗位合计 {int(kpis.get("combined_last3m_jobs") or 0):,} 岗</div></div>'
-        f'<div class="kpi"><div class="label">中位薪酬竞争力领先</div><div class="val">{_esc(kpis.get("pay_leader_name", "-"))} · {_esc(kpis.get("pay_leader_p50", "-"))}</div><div class="hint">基于多页清洗可解析人民币月薪中位数</div></div>'
-        f'<div class="kpi"><div class="label">在招体量领先主体</div><div class="val">{_esc(kpis.get("vol_leader_name", "-"))} · {int(kpis.get("vol_leader_count") or 0):,} 人</div><div class="hint">累计清洗有效岗位样本 {int(kpis.get("combined_sample_jobs") or 0)} 条</div></div>'
-        f'<div class="kpi"><div class="label">发明专利授权数最高</div><div class="val">{_esc(kpis.get("pat_leader_name", "-"))} · {int(kpis.get("pat_leader_inv") or 0):,} 件</div><div class="hint">按公开记录统计发明专利授权件数</div></div>'
-        '</div>'
-    )
+    kpi_cards = [
+        f'<div class="kpi"><div class="label">参与对标企业 / 合计在招</div><div class="val">{kpis.get("peer_count", len(peers))} 家 · {int(kpis.get("combined_current_hiring") or 0):,} 人</div><div class="hint">近三月发布岗位合计 {int(kpis.get("combined_last3m_jobs") or 0):,} 岗</div></div>',
+        f'<div class="kpi"><div class="label">中位薪酬竞争力领先</div><div class="val">{_esc(kpis.get("pay_leader_name", "-"))} · {_esc(kpis.get("pay_leader_p50", "-"))}</div><div class="hint">基于多页清洗可解析人民币月薪中位数</div></div>',
+        f'<div class="kpi"><div class="label">在招体量领先主体</div><div class="val">{_esc(kpis.get("vol_leader_name", "-"))} · {int(kpis.get("vol_leader_count") or 0):,} 人</div><div class="hint">累计清洗有效岗位样本 {int(kpis.get("combined_sample_jobs") or 0)} 条</div></div>',
+    ]
+    if deep_on:
+        kpi_cards.append(f'<div class="kpi"><div class="label">发明专利授权数最高</div><div class="val">{_esc(kpis.get("pat_leader_name", "-"))} · {int(kpis.get("pat_leader_inv") or 0):,} 件</div><div class="hint">按公开记录统计发明专利授权件数</div></div>')
+    kpi_html = '<div class="kpi-grid">' + "".join(kpi_cards) + '</div>'
     peer_tr = "".join(
         f'<tr><td><strong>{_esc(p["enterprise"])}</strong>'
-        + (f'<div style="font-size:11px;color:var(--muted);">{_esc(_fmt_kv([("规模", p.get("enterprise_scale")), ("营收", p.get("annual_turnover"))], sep=" ｜ ", fallback=""))}</div>' if _fmt_kv([("规模", p.get("enterprise_scale")), ("营收", p.get("annual_turnover"))], sep=" ｜ ", fallback="") else "")
+        + (f'<div style="font-size:11px;color:var(--muted);">{_esc(_fmt_kv([("规模", p.get("enterprise_scale")), ("营收", p.get("annual_turnover"))], sep=" ｜ ", fallback=""))}</div>' if (ss_on and _fmt_kv([("规模", p.get("enterprise_scale")), ("营收", p.get("annual_turnover"))], sep=" ｜ ", fallback="")) else "")
         + '</td>'
         f'<td class="num-col">{p["current_count"]:,}<div style="font-size:11px;color:var(--muted);">近3月：{p["last3m_jobs"]:,} 岗</div></td>'
         f'<td style="white-space:nowrap;"><span class="badge">{_esc(p["update_cycle_display"])}</span></td>'
         f'<td class="num-col">{_esc(p["p50_display"])}<div style="font-size:11px;color:var(--muted);">P25–P75：{_esc(p["p25_display"])}–{_esc(p["p75_display"])}</div></td>'
         f'<td class="num-col">{_esc(p["p90_display"])}<div style="font-size:11px;color:var(--muted);">全量均薪：{_esc(p["platform_avg_salary_display"])}</div></td>'
         f'<td class="num-col">研发 {p["rd_share_pct"]}%<div style="font-size:11px;color:var(--muted);">制造 {p["mfg_share_pct"]}% ｜ 销售 {p["sales_share_pct"]}%</div></td>'
-        f'<td>{_esc(p["social_security_display"])}<div style="font-size:11px;color:var(--muted);">欠缴：{_esc(p["social_security_arrears_display"])}</div></td>'
-        f'<td>{_esc(p["top_cities_display"])}</td></tr>'
+        + (f'<td>{_esc(p["social_security_display"])}<div style="font-size:11px;color:var(--muted);">欠缴：{_esc(p["social_security_arrears_display"])}</div></td>' if ss_on else "")
+        + f'<td>{_esc(p["top_cities_display"])}</td></tr>'
         for p in peers
-    ) or '<tr class="empty-row"><td colspan="8" style="color:var(--muted);">暂无对标企业数据。</td></tr>'
+    ) or f'<tr class="empty-row"><td colspan="{8 if ss_on else 7}" style="color:var(--muted);">暂无对标企业数据。</td></tr>'
 
+    radar_title = "多维组织与人才竞争力五维雷达图" if deep_on else "多维组织与人才竞争力四维雷达图"
     charts_html = (
         '<div class="chart-grid" style="margin-top:14px;">'
         + _chart_card_html("多企薪酬竞争力分位对比（元/月）", "多页清洗样本 P25 / 中位(P50) / P75 / P90 对照平台全量均薪", charts.get("salary_band_bar") or {})
         + _chart_card_html("五大岗位族招聘结构占比对比（%）", "量化对比研发技术、生产供应链、销售市场与职能配置侧重", charts.get("family_share_bar") or {})
         + _chart_card_html("核心招聘城市布局热度 TOP 10（样本岗数）", "识别三企共同争抢的一线/新一线核心人才池与各自大本营", charts.get("city_bar") or {})
-        + _chart_card_html("多维组织与人才竞争力五维雷达图", "以对标组最高值为 100 分相对归一化（相对位置参考）", charts.get("radar") or {})
+        + _chart_card_html(radar_title, "以对标组最高值为 100 分相对归一化（相对位置参考）", charts.get("radar") or {})
         + '</div>'
+    )
+    peer_th = (
+        '<tr><th>对标企业与规模</th><th>当前在招人数</th><th>刷新周期</th><th>样本中位月薪(P50)</th><th>P90高薪线 / 全量均薪</th><th>岗位族结构</th><th>母公司年报社保</th><th>主力招聘城市(样本)</th></tr>'
+        if ss_on else
+        '<tr><th>对标企业</th><th>当前在招人数</th><th>刷新周期</th><th>样本中位月薪(P50)</th><th>P90高薪线 / 全量均薪</th><th>岗位族结构</th><th>主力招聘城市(样本)</th></tr>'
     )
     blocks.append(
         '<section class="card" id="sec-matrix">'
@@ -473,51 +506,52 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
         + kpi_html
         + '<div class="card-head-row" style="margin-top:14px;"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>多企人才与薪酬核心指标对照表</span></div>'
         + f'<button class="btn-mini" onclick="exportScenarioCsv(\'cmpPeerTable\',\'多企人才薪酬对照_{_esc(sname)}.csv\')">导出 CSV</button></div>'
-        + '<table id="cmpPeerTable"><thead><tr><th>对标企业与规模</th><th>当前在招人数</th><th>刷新周期</th><th>样本中位月薪(P50)</th><th>P90高薪线 / 全量均薪</th><th>岗位族结构</th><th>母公司年报社保</th><th>主力招聘城市(样本)</th></tr></thead>'
+        + f'<table id="cmpPeerTable"><thead>{peer_th}</thead>'
         + f'<tbody>{peer_tr}</tbody></table>'
         + charts_html
         + '</section>'
     )
 
-    # 04 R&D Patent Density + Dual-Track Litigation Risk Comparison
-    pat_tr = "".join(
-        f'<tr><td><strong>{_esc(p["short_name"])}</strong></td>'
-        f'<td class="num-col">{p["rd_share_pct"]}%</td>'
-        f'<td class="num-col">{p["patent_total"]:,} 件</td>'
-        f'<td class="num-col">{p["invention_grant_count"]:,} 件</td>'
-        f'<td class="num-col">约 {p["invention_grant_ratio_pct"]:.2f}%</td>'
-        f'<td class="num-col">{p["invention_app_count"]:,} 件</td>'
-        f'<td class="num-col">{p["utility_model_count"]:,} 件</td>'
-        f'<td>{_esc("、".join(p.get("position_keywords") or []) or "-")}</td></tr>'
-        for p in peers
-    ) or '<tr class="empty-row"><td colspan="8" style="color:var(--muted);">暂无专利与研发密度数据。</td></tr>'
+    # 04 R&D Patent Density + Dual-Track Litigation Risk Comparison (only when deep_probe enabled)
+    if deep_on:
+        pat_tr = "".join(
+            f'<tr><td><strong>{_esc(p["short_name"])}</strong></td>'
+            f'<td class="num-col">{p["rd_share_pct"]}%</td>'
+            f'<td class="num-col">{p["patent_total"]:,} 件</td>'
+            f'<td class="num-col">{p["invention_grant_count"]:,} 件</td>'
+            f'<td class="num-col">约 {p["invention_grant_ratio_pct"]:.2f}%</td>'
+            f'<td class="num-col">{p["invention_app_count"]:,} 件</td>'
+            f'<td class="num-col">{p["utility_model_count"]:,} 件</td>'
+            f'<td>{_esc("、".join(p.get("position_keywords") or []) or "-")}</td></tr>'
+            for p in peers
+        ) or '<tr class="empty-row"><td colspan="8" style="color:var(--muted);">暂无专利与研发密度数据。</td></tr>'
 
-    risk_tr = "".join(
-        f'<tr><td><strong>{_esc(p["short_name"])}</strong></td>'
-        f'<td class="num-col"><span class="{"pill-risk" if (p["dishonest_count"] or p["limit_high_count"]) else "pill-ok"}">失信 {p["dishonest_count"]} / 限高 {p["limit_high_count"]}</span></td>'
-        f'<td class="num-col"><span class="{"pill-warn" if p["enforcement_current_12m"] else "pill-ok"}">{p["enforcement_current_12m"]} 条</span></td>'
-        f'<td class="num-col">{p["enforcement_historical"]} 条<div style="font-size:11px;color:var(--muted);">累计 {p["enforcement_total"]} ｜ 最新 {_esc(p["enforcement_latest_historical"] or "-")}</div></td>'
-        f'<td class="num-col">{p["judgment_current_12m"]} / {p["judgment_historical"]} 份<div style="font-size:11px;color:var(--muted);">累计 {p["judgment_total"]:,} 份</div></td>'
-        f'<td class="num-col">{p["hearing_current_12m"]} / {p["hearing_historical"]} 条<div style="font-size:11px;color:var(--muted);">累计 {p["hearing_total"]:,} 条</div></td>'
-        f'<td><span class="{"pill-warn" if p["enforcement_current_12m"] else "pill-ok"}">{_esc(p["risk_verdict"])}</span></td></tr>'
-        for p in peers
-    ) or '<tr class="empty-row"><td colspan="7" style="color:var(--muted);">暂无司法风险对比数据。</td></tr>'
+        risk_tr = "".join(
+            f'<tr><td><strong>{_esc(p["short_name"])}</strong></td>'
+            f'<td class="num-col"><span class="{"pill-risk" if (p["dishonest_count"] or p["limit_high_count"]) else "pill-ok"}">失信 {p["dishonest_count"]} / 限高 {p["limit_high_count"]}</span></td>'
+            f'<td class="num-col"><span class="{"pill-warn" if p["enforcement_current_12m"] else "pill-ok"}">{p["enforcement_current_12m"]} 条</span></td>'
+            f'<td class="num-col">{p["enforcement_historical"]} 条<div style="font-size:11px;color:var(--muted);">累计 {p["enforcement_total"]} ｜ 最新 {_esc(p["enforcement_latest_historical"] or "-")}</div></td>'
+            f'<td class="num-col">{p["judgment_current_12m"]} / {p["judgment_historical"]} 份<div style="font-size:11px;color:var(--muted);">累计 {p["judgment_total"]:,} 份</div></td>'
+            f'<td class="num-col">{p["hearing_current_12m"]} / {p["hearing_historical"]} 条<div style="font-size:11px;color:var(--muted);">累计 {p["hearing_total"]:,} 条</div></td>'
+            f'<td><span class="{"pill-warn" if p["enforcement_current_12m"] else "pill-ok"}">{_esc(p["risk_verdict"])}</span></td></tr>'
+            for p in peers
+        ) or '<tr class="empty-row"><td colspan="7" style="color:var(--muted);">暂无司法风险对比数据。</td></tr>'
 
-    dual_card_html = risk_time_split.render_risk_dual_track_html(dual) if dual else ""
-    blocks.append(
-        '<section class="card" id="sec-rd-risk">'
-        + _sh("研发招聘、专利与司法记录", "将研发招聘密度与专利存量交叉核验，并严格分离近12月新增涉诉与历史陈案", "研发密度 · 司法记录时间范围")
-        + '<div class="card-head-row"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>研发招聘密度 × 公开专利存量对照</span></div>'
-        + f'<button class="btn-mini" onclick="exportScenarioCsv(\'cmpPatTable\',\'研发专利密度对照_{_esc(sname)}.csv\')">导出 CSV</button></div>'
-        + '<table id="cmpPatTable"><thead><tr><th>主体</th><th>研发岗占比</th><th>专利总量</th><th>发明授权</th><th>发明授权占比(推算)</th><th>发明申请</th><th>实用新型</th><th>招聘高频岗位词</th></tr></thead>'
-        + f'<tbody>{pat_tr}</tbody></table>'
-        + '<div class="card-head-row" style="margin-top:18px;"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>司法与履约风险按时间归类对比（当前存续/近12月 vs 12月前历史）</span></div>'
-        + f'<button class="btn-mini" onclick="exportScenarioCsv(\'cmpRiskTable\',\'多企司法记录对照_{_esc(sname)}.csv\')">导出 CSV</button></div>'
-        + '<table id="cmpRiskTable"><thead><tr><th>主体</th><th>当前失信与限高</th><th>近12月新增被执行</th><th>12月前历史被执行</th><th>裁判文书(近12月/历史)</th><th>开庭公告(近12月/历史)</th><th>时效分层结论</th></tr></thead>'
-        + f'<tbody>{risk_tr}</tbody></table>'
-        + dual_card_html
-        + '</section>'
-    )
+        dual_card_html = risk_time_split.render_risk_dual_track_html(dual) if dual else ""
+        blocks.append(
+            '<section class="card" id="sec-rd-risk">'
+            + _sh("研发招聘、专利与司法记录", "将研发招聘密度与专利存量交叉核验，并严格分离近12月新增涉诉与历史陈案", "研发密度 · 司法记录时间范围")
+            + '<div class="card-head-row"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>研发招聘密度 × 公开专利存量对照</span></div>'
+            + f'<button class="btn-mini" onclick="exportScenarioCsv(\'cmpPatTable\',\'研发专利密度对照_{_esc(sname)}.csv\')">导出 CSV</button></div>'
+            + '<table id="cmpPatTable"><thead><tr><th>主体</th><th>研发岗占比</th><th>专利总量</th><th>发明授权</th><th>发明授权占比(推算)</th><th>发明申请</th><th>实用新型</th><th>招聘高频岗位词</th></tr></thead>'
+            + f'<tbody>{pat_tr}</tbody></table>'
+            + '<div class="card-head-row" style="margin-top:18px;"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>司法与履约风险按时间归类对比（当前存续/近12月 vs 12月前历史）</span></div>'
+            + f'<button class="btn-mini" onclick="exportScenarioCsv(\'cmpRiskTable\',\'多企司法记录对照_{_esc(sname)}.csv\')">导出 CSV</button></div>'
+            + '<table id="cmpRiskTable"><thead><tr><th>主体</th><th>当前失信与限高</th><th>近12月新增被执行</th><th>12月前历史被执行</th><th>裁判文书(近12月/历史)</th><th>开庭公告(近12月/历史)</th><th>时效分层结论</th></tr></thead>'
+            + f'<tbody>{risk_tr}</tbody></table>'
+            + dual_card_html
+            + '</section>'
+        )
 
     # 05 Filterable Cross-Peer Job Ledger
     led_limit = 20
@@ -564,7 +598,7 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
     blocks.append(
         '<section class="card" id="sec-glossary">'
         + _sh("指标口径与专业术语注释", "便于 HR、业务负责人与投研团队对齐统计边界", "术语注释")
-        + _glossary_html(_SCENARIO_GLOSSARY["compare"])
+        + _glossary_html(_get_scenario_glossary("compare", payload))
         + '</section>'
     )
 
@@ -573,10 +607,13 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
         ("#sec-caliber", "口径与边界"),
         ("#sec-hygiene", "数据清洗"),
         ("#sec-matrix", "薪酬与图表"),
-        ("#sec-rd-risk", "专利与司法记录"),
+    ]
+    if deep_on:
+        nav_links.append(("#sec-rd-risk", "专利与司法记录"))
+    nav_links.extend([
         ("#sec-ledger", "岗位明细"),
         ("#sec-glossary", "术语注释"),
-    ]
+    ])
     return _scenario_html_shell(
         title="多企人才与薪酬对标看板",
         subject_name=sname,
@@ -591,6 +628,7 @@ def render_compare_cockpit_html(payload: Mapping[str, Any]) -> str:
 def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
     core = payload.get("core_analysis") or {}
     ds = payload.get("data_source") or {}
+    ss_on, deep_on = _enabled_flags(payload)
     m = core.get("operating_pulse") or {}
     ps = m.get("peer_summary") or {}
     ent = str(m.get("enterprise") or (payload.get("subject") or {}).get("enterprise") or "目标企业")
@@ -598,10 +636,10 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
     pillars = list(m.get("pillars") or [])
     fam_table = list(m.get("family_table") or [])
     city_table = list(m.get("city_table") or [])
-    ss_rows = list(m.get("social_security_rows") or [])
+    ss_rows = list(m.get("social_security_rows") or []) if ss_on else []
     positions = list(m.get("positions") or [])
     charts = m.get("charts") or {}
-    dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
+    dual = (payload.get("risk_dual_track") or m.get("risk_dual_track") or {}) if deep_on else {}
     gen_date = str(ds.get("generated_at") or "")[:10] or "-"
 
     sec = 0
@@ -612,12 +650,18 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
         return _sec_head_html(f"{sec:02d}", title, sub, badge)
 
     blocks: List[str] = []
-    blocks.append(_exec_strip_html(m.get("executive_highlights") or [], gen_date, "企业经营脉搏四维先行研判"))
+    exec_tag = "企业经营脉搏四维先行研判" if (ss_on and deep_on) else "企业经营脉搏先行研判"
+    blocks.append(_exec_strip_html(m.get("executive_highlights") or [], gen_date, exec_tag))
 
     # 01 Caliber
+    cal_bits = ["先导招聘指标"]
+    if ss_on:
+        cal_bits.append("母公司年报社保公示口径")
+    if deep_on:
+        cal_bits.append("司法记录边界")
     blocks.append(
         '<section class="card" id="sec-caliber">'
-        + _sh("口径与边界", "明确先导招聘指标、母公司年报社保公示口径及司法记录边界", "数据范围 · 参考依据 · 注意事项")
+        + _sh("口径与边界", "明确" + "、".join(cal_bits), "数据范围 · 参考依据 · 注意事项")
         + _caliber_bento_html(m.get("caliber_formal") or {})
         + '</section>'
     )
@@ -630,28 +674,49 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
         + '</section>'
     )
 
-    # 03 Four-Pillar Pulse Overview + 4 Offline Charts
+    # 03 Pulse Overview + Offline Charts
     sal_hint = _fmt_kv([("P75", ps.get("p75_display")), ("P90", ps.get("p90_display")), ("全量均薪", ps.get("platform_avg_salary_display"))], sep=" ｜ ", fallback="-")
     ss_hint = _fmt_kv([("企业规模", ps.get("enterprise_scale")), ("欠缴披露", ps.get("social_security_arrears_display"))], sep=" ｜ ", fallback="-")
-    kpi_html = (
-        '<div class="kpi-grid">'
-        f'<div class="kpi"><div class="label">招聘热度评级 / 在招规模</div><div class="val">{int(ps.get("current_count") or 0):,} 人</div><div class="hint">{_esc(m.get("hiring_temperature", "-"))} ｜ 近3月 {int(ps.get("last3m_jobs") or 0):,} 岗 ｜ 刷新 {_esc(ps.get("update_cycle_display", "-"))}</div></div>'
-        f'<div class="kpi"><div class="label">清洗样本中位月薪 / P75–P90</div><div class="val">{_esc(ps.get("p50_display", "-"))}</div><div class="hint">{_esc(sal_hint)}</div></div>'
-        f'<div class="kpi"><div class="label">母公司最新年报参保 / 规模</div><div class="val">{_esc(ps.get("social_security_display", "-"))}</div><div class="hint">{_esc(ss_hint)}</div></div>'
-        f'<div class="kpi"><div class="label">近12月新增被执行 / 专利存量</div><div class="val">{int(ps.get("enforcement_current_12m") or 0)} 条 / {int(ps.get("patent_total") or 0):,} 件</div><div class="hint">历史被执行 {int(ps.get("enforcement_historical") or 0)} 条（最新 {_esc(ps.get("enforcement_latest_historical") or "-")}）｜ 失信/限高 0 条</div></div>'
-        '</div>'
-    )
-    charts_html = (
-        '<div class="chart-grid" style="margin-top:14px;">'
-        + _chart_card_html("五大岗位族招聘重心分布（清洗样本岗数）", "量化拆解研发技术、生产制造/供应链、销售与职能扩张重心", charts.get("family_bar") or {})
-        + _chart_card_html("多年度母公司年报养老参保人数走势", "透明展示母公司单主体公开参保演变（未公示/填报0值年度已标注）", charts.get("social_security_line") or {})
-        + _chart_card_html("历年公开专利申请与发明创新走势", "按年度列示公开专利申请记录，供对照研发岗位招聘变化", charts.get("patent_trend_line") or {})
-        + _chart_card_html("司法与涉诉风险按时间归类对比（条）", "分别列示近12个月新增与更早的司法记录", charts.get("risk_dual_bar") or {})
-        + '</div>'
-    )
+    kpi_cards = [
+        f'<div class="kpi"><div class="label">招聘热度评级 / 在招规模</div><div class="val">{int(ps.get("current_count") or 0):,} 人</div><div class="hint">{_esc(m.get("hiring_temperature", "-"))} ｜ 近3月 {int(ps.get("last3m_jobs") or 0):,} 岗 ｜ 刷新 {_esc(ps.get("update_cycle_display", "-"))}</div></div>',
+        f'<div class="kpi"><div class="label">清洗样本中位月薪 / P75–P90</div><div class="val">{_esc(ps.get("p50_display", "-"))}</div><div class="hint">{_esc(sal_hint)}</div></div>',
+    ]
+    if ss_on:
+        kpi_cards.append(f'<div class="kpi"><div class="label">母公司最新年报参保 / 规模</div><div class="val">{_esc(ps.get("social_security_display", "-"))}</div><div class="hint">{_esc(ss_hint)}</div></div>')
+    if deep_on:
+        kpi_cards.append(f'<div class="kpi"><div class="label">近12月新增被执行 / 专利存量</div><div class="val">{int(ps.get("enforcement_current_12m") or 0)} 条 / {int(ps.get("patent_total") or 0):,} 件</div><div class="hint">历史被执行 {int(ps.get("enforcement_historical") or 0)} 条（最新 {_esc(ps.get("enforcement_latest_historical") or "-")}）｜ 失信/限高 0 条</div></div>')
+    else:
+        kpi_cards.append(f'<div class="kpi"><div class="label">清洗有效在招样本 / 覆盖城市</div><div class="val">{int(ps.get("sample_count") or 0)} 条 / {int(ps.get("sample_city_count") or 0)} 城</div><div class="hint">研发与技术岗约占 {ps.get("rd_share_pct", 0)}% ｜ 涉外岗位 {int(m.get("overseas_count") or 0)} 条</div></div>')
+    kpi_html = '<div class="kpi-grid">' + "".join(kpi_cards) + '</div>'
+
+    chart_cards: List[str] = []
+    if charts.get("family_bar"):
+        chart_cards.append(_chart_card_html("五大岗位族招聘重心分布（清洗样本岗数）", "量化拆解研发技术、生产制造/供应链、销售与职能扩张重心", charts["family_bar"]))
+    if ss_on and charts.get("social_security_line"):
+        chart_cards.append(_chart_card_html("多年度母公司年报养老参保人数走势", "透明展示母公司单主体公开参保演变（未公示/填报0值年度已标注）", charts["social_security_line"]))
+    if deep_on and charts.get("patent_trend_line"):
+        chart_cards.append(_chart_card_html("历年公开专利申请与发明创新走势", "按年度列示公开专利申请记录，供对照研发岗位招聘变化", charts["patent_trend_line"]))
+    if deep_on and charts.get("risk_dual_bar"):
+        chart_cards.append(_chart_card_html("司法与涉诉风险按时间归类对比（条）", "分别列示近12个月新增与更早的司法记录", charts["risk_dual_bar"]))
+    if charts.get("city_bar"):
+        chart_cards.append(_chart_card_html("主力招聘基地城市分布 TOP 8（样本岗数）", "识别核心研发中心与制造交付基地招聘布局", charts["city_bar"]))
+    if charts.get("salary_quantile_bar"):
+        chart_cards.append(_chart_card_html("在招岗位月薪分位梯度（元/月）", "基于清洗有效样本统计 P25 / 中位(P50) / P75 / P90 薪酬线", charts["salary_quantile_bar"]))
+    charts_html = '<div class="chart-grid" style="margin-top:14px;">' + "".join(chart_cards) + '</div>'
+
+    pulse_dims = ["招聘"]
+    pulse_sub_bits = ["在招岗位"]
+    if ss_on:
+        pulse_dims.append("参保")
+        pulse_sub_bits.append("历年参保人数")
+    if deep_on:
+        pulse_dims.extend(["专利", "司法记录"])
+        pulse_sub_bits.extend(["专利记录", "司法记录"])
+    pulse_title = "、".join(pulse_dims[:-1]) + "与" + pulse_dims[-1] if len(pulse_dims) >= 2 else "招聘扩张与岗位结构"
+    pulse_sub = "、".join(pulse_sub_bits) if len(pulse_sub_bits) >= 2 else "在招岗位、薪酬分位与核心城市布局"
     blocks.append(
         '<section class="card" id="sec-pulse">'
-        + _sh("招聘、参保、专利与司法记录", "在招岗位、历年参保人数、专利记录和司法记录", "招聘及相关记录")
+        + _sh(pulse_title, pulse_sub, "招聘及相关记录")
         + kpi_html
         + charts_html
         + '</section>'
@@ -701,14 +766,21 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
         f'<div><strong>涉外/出海岗位线索：</strong><span class="pill-ok">{int(m.get("overseas_count") or 0)} 条</span></div>'
         '</div>'
     )
+    ss_section_part = (
+        '<div class="card-head-row"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>多年度工商年报社保参保明细（母公司单主体口径）</span></div>'
+        f'<button class="btn-mini" onclick="exportScenarioCsv(\'pulseSsTable\',\'多年社保参保人数_{_esc(sname)}.csv\')">导出 CSV</button></div>'
+        '<table id="pulseSsTable"><thead><tr><th>年报年度</th><th>养老(人)</th><th>医疗(人)</th><th>失业(人)</th><th>工伤(人)</th><th>生育(人)</th><th>缴费基数披露</th><th>欠缴信息披露</th><th>口径说明</th></tr></thead>'
+        f'<tbody>{ss_tr}</tbody></table>'
+    ) if ss_on else ""
     blocks.append(
         '<section class="card" id="sec-structure">'
-        + _sh("多年度社保参保人数、岗位族结构与基地布局", "参保人数取自母公司年报，城市分布按研发与制造岗位的工作地点统计", "社保参保人数 · 基地分工")
-        + '<div class="card-head-row"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>多年度工商年报社保参保明细（母公司单主体口径）</span></div>'
-        + f'<button class="btn-mini" onclick="exportScenarioCsv(\'pulseSsTable\',\'多年社保参保人数_{_esc(sname)}.csv\')">导出 CSV</button></div>'
-        + '<table id="pulseSsTable"><thead><tr><th>年报年度</th><th>养老(人)</th><th>医疗(人)</th><th>失业(人)</th><th>工伤(人)</th><th>生育(人)</th><th>缴费基数披露</th><th>欠缴信息披露</th><th>口径说明</th></tr></thead>'
-        + f'<tbody>{ss_tr}</tbody></table>'
-        + '<div class="card-head-row" style="margin-top:16px;"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>五大岗位族结构与薪酬中位数拆解</span></div>'
+        + _sh(
+            "多年度社保参保人数、岗位族结构与基地布局" if ss_on else "岗位族结构与招聘基地布局",
+            "参保人数取自母公司年报，城市分布按研发与制造岗位的工作地点统计" if ss_on else "按清洗有效在招样本拆解五大岗位族薪酬中位数与主力城市基地梯度",
+            "社保参保人数 · 基地分工" if ss_on else "岗位结构 · 基地分工",
+        )
+        + ss_section_part
+        + f'<div class="card-head-row" style="margin-top:{"16px" if ss_on else "0"};"><div class="panel-title" style="margin:0;border:0;padding:0;"><span>五大岗位族结构与薪酬中位数拆解</span></div>'
         + f'<button class="btn-mini" onclick="exportScenarioCsv(\'pulseFamTable\',\'岗位族结构_{_esc(sname)}.csv\')">导出 CSV</button></div>'
         + '<table id="pulseFamTable"><thead><tr><th>岗位族</th><th>样本岗数</th><th>占比</th><th>中位月薪(P50)</th><th>P75高薪线</th><th>代表岗位</th></tr></thead>'
         + f'<tbody>{fam_tr}</tbody></table>'
@@ -720,14 +792,15 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
         + '</section>'
     )
 
-    # 05 Judicial Risk Dual Track Section
-    dual_html = risk_time_split.render_risk_dual_track_html(dual) if dual else ""
-    blocks.append(
-        '<section class="card" id="sec-risk">'
-        + _sh("司法记录与用工合规研判", "严格区分当前存续/近12个月新增涉诉与12个月前历史陈案，避免历史被执行记录误伤当期信用判断", "当前风险 · 历史司法记录时间范围")
-        + (dual_html or '<div style="color:var(--muted);font-size:12.5px;">公开司法维度未检出当前或历史异常记录。</div>')
-        + '</section>'
-    )
+    # 05 Judicial Risk Dual Track Section (only when deep_probe enabled)
+    if deep_on:
+        dual_html = risk_time_split.render_risk_dual_track_html(dual) if dual else ""
+        blocks.append(
+            '<section class="card" id="sec-risk">'
+            + _sh("司法记录与用工合规研判", "严格区分当前存续/近12个月新增涉诉与12个月前历史陈案，避免历史被执行记录误伤当期信用判断", "当前风险 · 历史司法记录时间范围")
+            + (dual_html or '<div style="color:var(--muted);font-size:12.5px;">公开司法维度未检出当前或历史异常记录。</div>')
+            + '</section>'
+        )
 
     # 06 Filterable Job Ledger
     p_limit = 20
@@ -776,24 +849,34 @@ def render_pulse_cockpit_html(payload: Mapping[str, Any]) -> str:
     blocks.append(
         '<section class="card" id="sec-glossary">'
         + _sh("指标口径与专业术语注释", "便于管理层、投研与风控团队准确解读先导指标边界", "术语注释")
-        + _glossary_html(_SCENARIO_GLOSSARY["pulse"])
+        + _glossary_html(_get_scenario_glossary("pulse", payload))
         + '</section>'
     )
 
     nav_links = [
-        ("#sec-exec", "四维研判"),
+        ("#sec-exec", "四维研判" if (ss_on and deep_on) else "核心研判"),
         ("#sec-caliber", "口径与边界"),
         ("#sec-hygiene", "数据清洗"),
         ("#sec-pulse", "脉搏与图表"),
-        ("#sec-structure", "社保与基地"),
-        ("#sec-risk", "司法记录"),
+        ("#sec-structure", "社保与基地" if ss_on else "岗位与基地"),
+    ]
+    if deep_on:
+        nav_links.append(("#sec-risk", "司法记录"))
+    nav_links.extend([
         ("#sec-ledger", "岗位台账"),
         ("#sec-glossary", "术语注释"),
+    ])
+    hero_bits = [
+        f"生成时间：{gen_date}",
+        f"数据模式：{'样例演练' if ds.get('dry_run') else '真实采集'}",
     ]
+    if ss_on:
+        hero_bits.append(f"经营规模：{ps.get('enterprise_scale', '-')}")
+    hero_bits.append(f"招聘热度：{m.get('hiring_temperature', '-')}")
     return _scenario_html_shell(
         title="经营脉搏与用工健康度看板",
         subject_name=ent,
-        hero_sub=f"生成时间：{gen_date} ｜ 数据模式：{'样例演练' if ds.get('dry_run') else '真实采集'} ｜ 经营规模：{ps.get('enterprise_scale', '-')} ｜ 招聘热度：{m.get('hiring_temperature', '-')}",
+        hero_sub=" ｜ ".join(hero_bits),
         hero_pill="经营脉搏先行监测",
         nav_links=nav_links,
         body_html="\n".join(blocks),
@@ -923,30 +1006,50 @@ def build_compare_workbook(payload: Mapping[str, Any], output_path: pathlib.Path
     _x_rows(ws2, cur2 + 1, [[c] + [p["city_counts"].get(c, 0) for p in peers] for c in (m.get("top10_cities") or [])], num_cols=set(range(2, 2 + len(peers))))
     _x_widths(ws2, {1: 22, 2: 18, 3: 18, 4: 18, 5: 18})
 
-    # Sheet 3: 研发专利与社保规模底座
-    ws3 = wb.create_sheet("研发专利与社保参保人数")
-    ws3["A1"] = "研发岗位密度、公开专利存量与母公司社保规模锚点"
-    ws3["A1"].font = _X_TITLE_FONT
-    _x_header(ws3, 3, ["对标企业", "研发岗占比(%)", "专利总量", "发明授权", "发明授权占比(%)", "企业规模", "年营业额区间", "母公司最新社保", "社保欠缴披露"])
-    _x_rows(
-        ws3, 4,
-        [[p["enterprise"], p["rd_share_pct"], p["patent_total"], p["invention_grant_count"], p["invention_grant_ratio_pct"], p["enterprise_scale"], p["annual_turnover"], p["social_security_display"], p["social_security_arrears_display"]] for p in peers],
-        num_cols={2, 3, 4, 5},
-    )
-    _x_widths(ws3, {1: 30, 2: 15, 3: 14, 4: 14, 5: 16, 6: 16, 7: 16, 8: 22, 9: 18})
+    # Sheet 3: 研发专利与社保规模底座 (switch-aware)
+    ss_on, deep_on = _enabled_flags(payload)
+    if deep_on or ss_on:
+        ws3_title = "研发专利与社保参保人数" if (deep_on and ss_on) else ("研发专利密度对照" if deep_on else "社保参保人数与经营规模")
+        ws3 = wb.create_sheet(ws3_title)
+        ws3["A1"] = "研发岗位密度、公开专利存量与母公司社保规模锚点" if (deep_on and ss_on) else ("研发岗位密度与公开专利存量对照" if deep_on else "母公司社保参保与企业经营规模")
+        ws3["A1"].font = _X_TITLE_FONT
+        if deep_on and ss_on:
+            _x_header(ws3, 3, ["对标企业", "研发岗占比(%)", "专利总量", "发明授权", "发明授权占比(%)", "企业规模", "年营业额区间", "母公司最新社保", "社保欠缴披露"])
+            _x_rows(
+                ws3, 4,
+                [[p["enterprise"], p["rd_share_pct"], p["patent_total"], p["invention_grant_count"], p["invention_grant_ratio_pct"], p["enterprise_scale"], p["annual_turnover"], p["social_security_display"], p["social_security_arrears_display"]] for p in peers],
+                num_cols={2, 3, 4, 5},
+            )
+            _x_widths(ws3, {1: 30, 2: 15, 3: 14, 4: 14, 5: 16, 6: 16, 7: 16, 8: 22, 9: 18})
+        elif deep_on:
+            _x_header(ws3, 3, ["对标企业", "研发岗占比(%)", "专利总量", "发明授权", "发明授权占比(%)"])
+            _x_rows(
+                ws3, 4,
+                [[p["enterprise"], p["rd_share_pct"], p["patent_total"], p["invention_grant_count"], p["invention_grant_ratio_pct"]] for p in peers],
+                num_cols={2, 3, 4, 5},
+            )
+            _x_widths(ws3, {1: 30, 2: 15, 3: 14, 4: 14, 5: 16})
+        else:
+            _x_header(ws3, 3, ["对标企业", "企业规模", "年营业额区间", "母公司最新社保", "社保欠缴披露"])
+            _x_rows(
+                ws3, 4,
+                [[p["enterprise"], p["enterprise_scale"], p["annual_turnover"], p["social_security_display"], p["social_security_arrears_display"]] for p in peers],
+            )
+            _x_widths(ws3, {1: 30, 2: 16, 3: 16, 4: 22, 5: 18})
 
-    # Sheet 4: 司法风险时效分层对比
-    ws4 = wb.create_sheet("近期及历史司法记录对比")
-    ws4["A1"] = "司法与履约风险时效分层对比（当前存续/近12月新增 vs 12月前历史已结）"
-    ws4["A1"].font = _X_TITLE_FONT
-    _x_header(ws4, 3, ["对标企业", "失信被执行", "限制高消费", "近12月被执行", "历史被执行(样本/累计)", "近12月裁判", "历史裁判", "当年/近期开庭", "历史开庭", "时效结论"])
-    _x_rows(
-        ws4, 4,
-        [[p["enterprise"], p["dishonest_count"], p["limit_high_count"], p["enforcement_current_12m"], f"{p['enforcement_historical']} / {p['enforcement_total']}", p["judgment_current_12m"], p["judgment_historical"], p["hearing_current_12m"], p["hearing_historical"], p["risk_verdict"]] for p in peers],
-        num_cols={2, 3, 4, 6, 7, 8, 9},
-        wrap_cols={10},
-    )
-    _x_widths(ws4, {1: 30, 2: 12, 3: 12, 4: 14, 5: 20, 6: 12, 7: 12, 8: 14, 9: 12, 10: 36})
+    # Sheet 4: 司法风险时效分层对比 (only when deep_on)
+    if deep_on:
+        ws4 = wb.create_sheet("近期及历史司法记录对比")
+        ws4["A1"] = "司法与履约风险时效分层对比（当前存续/近12月新增 vs 12月前历史已结）"
+        ws4["A1"].font = _X_TITLE_FONT
+        _x_header(ws4, 3, ["对标企业", "失信被执行", "限制高消费", "近12月被执行", "历史被执行(样本/累计)", "近12月裁判", "历史裁判", "当年/近期开庭", "历史开庭", "时效结论"])
+        _x_rows(
+            ws4, 4,
+            [[p["enterprise"], p["dishonest_count"], p["limit_high_count"], p["enforcement_current_12m"], f"{p['enforcement_historical']} / {p['enforcement_total']}", p["judgment_current_12m"], p["judgment_historical"], p["hearing_current_12m"], p["hearing_historical"], p["risk_verdict"]] for p in peers],
+            num_cols={2, 3, 4, 6, 7, 8, 9},
+            wrap_cols={10},
+        )
+        _x_widths(ws4, {1: 30, 2: 12, 3: 12, 4: 14, 5: 20, 6: 12, 7: 12, 8: 14, 9: 12, 10: 36})
 
     # Sheet 5: 在招岗位对标明细
     ws5 = wb.create_sheet("在招岗位对标明细")
@@ -961,7 +1064,7 @@ def build_compare_workbook(payload: Mapping[str, Any], output_path: pathlib.Path
     ws5.freeze_panes = "B2"
 
     # Sheet 6: 口径与术语
-    _append_caliber_sheet(wb, subject_name=sname, cf=m.get("caliber_formal") or {}, hyg=m.get("data_hygiene") or {}, glossary=_SCENARIO_GLOSSARY["compare"])
+    _append_caliber_sheet(wb, subject_name=sname, cf=m.get("caliber_formal") or {}, hyg=m.get("data_hygiene") or {}, glossary=_get_scenario_glossary("compare", payload))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(output_path))
@@ -1017,41 +1120,48 @@ def build_pulse_workbook(payload: Mapping[str, Any], output_path: pathlib.Path) 
     )
     _x_widths(ws3, {1: 16, 2: 14, 3: 12, 4: 12, 5: 18, 6: 18, 7: 18})
 
-    # Sheet 4: 多年社保与专利趋势
-    ws4 = wb.create_sheet("多年社保与专利趋势")
-    ws4["A1"] = f"{ent} · 多年度母公司年报社保参保明细（诚实披露未公示项）"
-    ws4["A1"].font = _X_TITLE_FONT
-    _x_header(ws4, 3, ["年度", "养老(人)", "医疗(人)", "失业(人)", "工伤(人)", "生育(人)", "缴费基数披露", "欠缴信息披露", "备注"])
-    cur4 = _x_rows(
-        ws4, 4,
-        [[r["year"], r["old_age"], r["medical"], r["unemployment"], r["injury"], r["maternity"], r["base_display"], r["arrears_display"], r["note"]] for r in (m.get("social_security_rows") or [])] or [["-", "-", "-", "-", "-", "-", "-", "-", "暂无公开多年度社保记录"]],
-        wrap_cols={9},
-    )
-    cur4 += 1
-    ws4.cell(row=cur4, column=1, value="历年专利申请与研发投入趋势").font = _X_SEC_FONT
-    cur4 += 1
-    _x_header(ws4, cur4, ["年度", "申请总量", "发明申请", "发明授权", "实用新型", "外观设计"], fill=_X_SUB)
-    _x_rows(
-        ws4, cur4 + 1,
-        [[r["year"], r["total"], r["invention_app"], r["invention_grant"], r["utility_model"], r["design"]] for r in (m.get("patent_trend_rows") or [])],
-        num_cols={2, 3, 4, 5, 6},
-    )
-    _x_widths(ws4, {1: 12, 2: 14, 3: 14, 4: 14, 5: 14, 6: 14, 7: 18, 8: 18, 9: 42})
+    ss_on, deep_on = _enabled_flags(payload)
+    # Sheet 4: 多年社保与专利趋势 (switch-aware)
+    if ss_on or deep_on:
+        ws4_name = "多年社保与专利趋势" if (ss_on and deep_on) else ("多年度年报社保走势" if ss_on else "历年专利申请趋势")
+        ws4 = wb.create_sheet(ws4_name)
+        cur4 = 1
+        if ss_on:
+            ws4["A1"] = f"{ent} · 多年度母公司年报社保参保明细（诚实披露未公示项）"
+            ws4["A1"].font = _X_TITLE_FONT
+            _x_header(ws4, 3, ["年度", "养老(人)", "医疗(人)", "失业(人)", "工伤(人)", "生育(人)", "缴费基数披露", "欠缴信息披露", "备注"])
+            cur4 = _x_rows(
+                ws4, 4,
+                [[r["year"], r["old_age"], r["medical"], r["unemployment"], r["injury"], r["maternity"], r["base_display"], r["arrears_display"], r["note"]] for r in (m.get("social_security_rows") or [])] or [["-", "-", "-", "-", "-", "-", "-", "-", "暂无公开多年度社保记录"]],
+                wrap_cols={9},
+            )
+            cur4 += 1
+        if deep_on:
+            ws4.cell(row=cur4, column=1, value="历年专利申请与研发投入趋势").font = _X_SEC_FONT
+            cur4 += 1
+            _x_header(ws4, cur4, ["年度", "申请总量", "发明申请", "发明授权", "实用新型", "外观设计"], fill=_X_SUB)
+            _x_rows(
+                ws4, cur4 + 1,
+                [[r["year"], r["total"], r["invention_app"], r["invention_grant"], r["utility_model"], r["design"]] for r in (m.get("patent_trend_rows") or [])],
+                num_cols={2, 3, 4, 5, 6},
+            )
+        _x_widths(ws4, {1: 12, 2: 14, 3: 14, 4: 14, 5: 14, 6: 14, 7: 18, 8: 18, 9: 42})
 
-    # Sheet 5: 近期及历史司法记录
-    ws5 = wb.create_sheet("近期及历史司法记录")
-    ws5["A1"] = f"{ent} · 司法与用工合规风险时效分层（切分点：{dual.get('cutoff_date', '-')}）"
-    ws5["A1"].font = _X_TITLE_FONT
-    _x_header(ws5, 3, ["时效分层", "风险类别", "条目数", "客观描述与最新日期"])
-    d_rows: List[List[Any]] = []
-    for it in (dual.get("current_items") or []):
-        d_rows.append(["当前存续 / 近12个月新增", it.get("category", "-"), it.get("count", 0), it.get("label", "-")])
-    for it in (dual.get("historical_items") or []):
-        d_rows.append(["历史已结 / 12个月前", it.get("category", "-"), it.get("count", 0), it.get("label", "-")])
-    if not d_rows:
-        d_rows.append(["当前及历史清洁", "综合司法维度", 0, "未检出异常或涉诉记录"])
-    _x_rows(ws5, 4, d_rows, num_cols={3}, wrap_cols={4})
-    _x_widths(ws5, {1: 24, 2: 24, 3: 12, 4: 60})
+    # Sheet 5: 近期及历史司法记录 (only when deep_on)
+    if deep_on:
+        ws5 = wb.create_sheet("近期及历史司法记录")
+        ws5["A1"] = f"{ent} · 司法与用工合规风险时效分层（切分点：{dual.get('cutoff_date', '-')}）"
+        ws5["A1"].font = _X_TITLE_FONT
+        _x_header(ws5, 3, ["时效分层", "风险类别", "条目数", "客观描述与最新日期"])
+        d_rows: List[List[Any]] = []
+        for it in (dual.get("current_items") or []):
+            d_rows.append(["当前存续 / 近12个月新增", it.get("category", "-"), it.get("count", 0), it.get("label", "-")])
+        for it in (dual.get("historical_items") or []):
+            d_rows.append(["历史已结 / 12个月前", it.get("category", "-"), it.get("count", 0), it.get("label", "-")])
+        if not d_rows:
+            d_rows.append(["当前及历史清洁", "综合司法维度", 0, "未检出异常或涉诉记录"])
+        _x_rows(ws5, 4, d_rows, num_cols={3}, wrap_cols={4})
+        _x_widths(ws5, {1: 24, 2: 24, 3: 12, 4: 60})
 
     # Sheet 6: 在招岗位明细 + 口径页
     ws6 = wb.create_sheet("在招岗位清洗样本明细")
@@ -1065,7 +1175,7 @@ def build_pulse_workbook(payload: Mapping[str, Any], output_path: pathlib.Path) 
     _x_widths(ws6, {1: 8, 2: 34, 3: 15, 4: 12, 5: 13, 6: 10, 7: 12, 8: 20, 9: 14, 10: 14})
     ws6.freeze_panes = "B2"
 
-    _append_caliber_sheet(wb, subject_name=ent, cf=m.get("caliber_formal") or {}, hyg=m.get("data_hygiene") or {}, glossary=_SCENARIO_GLOSSARY["pulse"])
+    _append_caliber_sheet(wb, subject_name=ent, cf=m.get("caliber_formal") or {}, hyg=m.get("data_hygiene") or {}, glossary=_get_scenario_glossary("pulse", payload))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(output_path))
@@ -1370,6 +1480,15 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
 
     svgs = _extract_echarts_svgs(cockpit_html)
     png_map = _rasterize_svgs_batched([(cid, svg, 900) for cid, _t, svg in svgs])
+    ss_on, deep_on = _enabled_flags(payload)
+    _cn = ("一", "二", "三", "四", "五", "六", "七", "八")
+    ch_idx = 0
+
+    def _next_ch(title: str) -> str:
+        nonlocal ch_idx
+        lbl = _cn[ch_idx] if ch_idx < len(_cn) else str(ch_idx + 1)
+        ch_idx += 1
+        return f"{lbl}、{title}"
 
     if mode == "compare":
         m = core.get("peer_compare") or {}
@@ -1381,68 +1500,97 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         _d_cover_banner(doc, subject_name=sname, report_title=meta["docx_prefix"], subtitle=f"对标主体：{'、'.join(m.get('full_names') or [])}", gen_date=gen_date, is_dry=is_dry)
 
         # Ch1: 多企核心指标横向对照与四维可视化图谱
-        _d_sec_head(doc, "一、多企核心指标横向对照与四维可视化图谱", "覆盖全量在招体量、刷新周期、四分位薪酬竞争力、岗位族结构、年报社保及四维可视化对标")
+        ch1_sub = "覆盖全量在招体量、刷新周期、四分位薪酬竞争力、岗位族结构" + ("、年报社保" if ss_on else "") + "及四维可视化对标"
+        _d_sec_head(doc, _next_ch("多企核心指标横向对照与四维可视化图谱"), ch1_sub)
         _d_sub_head(doc, "1.1 对标组关键量化指标概览")
-        _d_table(
-            doc,
-            ["核心量化维度", "对标组实测结果", "补充口径说明"],
-            [
-                ["参与对标企业 / 合计在招", f"{kpis.get('peer_count', len(peers))} 家 · {int(kpis.get('combined_current_hiring') or 0):,} 人", f"近三月发布岗位合计 {int(kpis.get('combined_last3m_jobs') or 0):,} 岗"],
-                ["中位薪酬竞争力领先", f"{kpis.get('pay_leader_name', '-')} · {kpis.get('pay_leader_p50', '-')}", "基于多页可解析人民币月薪样本中位数(P50)"],
-                ["在招体量领先主体", f"{kpis.get('vol_leader_name', '-')} · {int(kpis.get('vol_leader_count') or 0):,} 人", f"累计入样有效在招岗位 {int(kpis.get('combined_sample_jobs') or 0):,} 条"],
-                ["发明专利授权数最高", f"{kpis.get('pat_leader_name', '-')} · {int(kpis.get('pat_leader_inv') or 0):,} 件", "按公开记录统计发明专利授权件数"],
-            ],
-            [4.2, 5.2, 7.6],
-        )
+        cmp_kpi_rows = [
+            ["参与对标企业 / 合计在招", f"{kpis.get('peer_count', len(peers))} 家 · {int(kpis.get('combined_current_hiring') or 0):,} 人", f"近三月发布岗位合计 {int(kpis.get('combined_last3m_jobs') or 0):,} 岗"],
+            ["中位薪酬竞争力领先", f"{kpis.get('pay_leader_name', '-')} · {kpis.get('pay_leader_p50', '-')}", "基于多页可解析人民币月薪样本中位数(P50)"],
+            ["在招体量领先主体", f"{kpis.get('vol_leader_name', '-')} · {int(kpis.get('vol_leader_count') or 0):,} 人", f"累计入样有效在招岗位 {int(kpis.get('combined_sample_jobs') or 0):,} 条"],
+        ]
+        if deep_on:
+            cmp_kpi_rows.append(["发明专利授权数最高", f"{kpis.get('pat_leader_name', '-')} · {int(kpis.get('pat_leader_inv') or 0):,} 件", "按公开记录统计发明专利授权件数"])
+        _d_table(doc, ["核心量化维度", "对标组实测结果", "补充口径说明"], cmp_kpi_rows, [4.2, 5.2, 7.6])
         _d_sub_head(doc, "1.2 多企人才扩张与薪酬竞争力对照总表")
-        _d_table(
-            doc,
-            ["企业与规模", "当前在招 / 近3月", "刷新周期", "中位(P50) / P25–P75", "P90 / 全量均薪", "岗位族结构", "母公司年报社保", "主力招聘城市"],
-            [
+        if ss_on:
+            _d_table(
+                doc,
+                ["企业与规模", "当前在招 / 近3月", "刷新周期", "中位(P50) / P25–P75", "P90 / 全量均薪", "岗位族结构", "母公司年报社保", "主力招聘城市"],
                 [
-                    f"{p.get('short_name') or p.get('enterprise', '-')}（{p.get('enterprise_scale', '-')}）",
-                    f"{int(p.get('current_count') or 0):,} 人 / {int(p.get('last3m_jobs') or 0):,} 岗",
-                    p.get("update_cycle_display", "-"),
-                    f"{p.get('p50_display', '-')}（{p.get('p25_display', '-')}–{p.get('p75_display', '-')}）",
-                    f"{p.get('p90_display', '-')} / {p.get('platform_avg_salary_display', '-')}",
-                    f"研发 {p.get('rd_share_pct', 0)}%｜制造 {p.get('mfg_share_pct', 0)}%｜销售 {p.get('sales_share_pct', 0)}%",
-                    f"{p.get('social_security_display', '-')}（欠缴：{p.get('social_security_arrears_display', '-')}）",
-                    p.get("top_cities_display", "-"),
-                ]
-                for p in peers
-            ],
-            [2.3, 2.0, 1.4, 2.6, 2.3, 2.2, 2.1, 2.1],
-        )
+                    [
+                        f"{p.get('short_name') or p.get('enterprise', '-')}（{p.get('enterprise_scale', '-')}）",
+                        f"{int(p.get('current_count') or 0):,} 人 / {int(p.get('last3m_jobs') or 0):,} 岗",
+                        p.get("update_cycle_display", "-"),
+                        f"{p.get('p50_display', '-')}（{p.get('p25_display', '-')}–{p.get('p75_display', '-')}）",
+                        f"{p.get('p90_display', '-')} / {p.get('platform_avg_salary_display', '-')}",
+                        f"研发 {p.get('rd_share_pct', 0)}%｜制造 {p.get('mfg_share_pct', 0)}%｜销售 {p.get('sales_share_pct', 0)}%",
+                        f"{p.get('social_security_display', '-')}（欠缴：{p.get('social_security_arrears_display', '-')}）",
+                        p.get("top_cities_display", "-"),
+                    ]
+                    for p in peers
+                ],
+                [2.3, 2.0, 1.4, 2.6, 2.3, 2.2, 2.1, 2.1],
+            )
+        else:
+            _d_table(
+                doc,
+                ["对标企业", "当前在招 / 近3月", "刷新周期", "中位(P50) / P25–P75", "P90 / 全量均薪", "岗位族结构", "主力招聘城市"],
+                [
+                    [
+                        f"{p.get('short_name') or p.get('enterprise', '-')}",
+                        f"{int(p.get('current_count') or 0):,} 人 / {int(p.get('last3m_jobs') or 0):,} 岗",
+                        p.get("update_cycle_display", "-"),
+                        f"{p.get('p50_display', '-')}（{p.get('p25_display', '-')}–{p.get('p75_display', '-')}）",
+                        f"{p.get('p90_display', '-')} / {p.get('platform_avg_salary_display', '-')}",
+                        f"研发 {p.get('rd_share_pct', 0)}%｜制造 {p.get('mfg_share_pct', 0)}%｜销售 {p.get('sales_share_pct', 0)}%",
+                        p.get("top_cities_display", "-"),
+                    ]
+                    for p in peers
+                ],
+                [2.4, 2.2, 1.5, 2.9, 2.6, 2.8, 2.6],
+            )
         for idx, (cid, ctitle, _svg) in enumerate(svgs, start=1):
             if png_map.get(cid):
                 _d_add_figure(doc, f"图 {idx}：{ctitle}", png_map[cid])
 
-        # Ch2: 研发岗位、专利与招聘城市分布
-        _d_sec_head(doc, "二、研发岗位、专利与招聘城市分布", "并列展示研发技术岗位占比、公开专利存量和主要招聘城市")
-        _d_sub_head(doc, "2.1 研发招聘密度与公开专利存量对照")
-        _d_table(
-            doc,
-            ["主体", "研发岗占比", "专利总量", "发明授权", "发明授权占比(推算)", "发明申请", "实用新型", "招聘高频岗位词"],
-            [
-                [
-                    p.get("short_name", "-"),
-                    f"{p.get('rd_share_pct', 0)}%",
-                    f"{int(p.get('patent_total') or 0):,} 件",
-                    f"{int(p.get('invention_grant_count') or 0):,} 件",
-                    f"约 {float(p.get('invention_grant_ratio_pct') or 0):.2f}%",
-                    f"{int(p.get('invention_app_count') or 0):,} 件",
-                    f"{int(p.get('utility_model_count') or 0):,} 件",
-                    "、".join(p.get("position_keywords") or []) or "-",
-                ]
-                for p in peers
-            ],
-            [1.8, 1.5, 1.8, 1.8, 2.1, 1.8, 1.7, 4.5],
-        )
+        # Ch2: 研发岗位、专利与招聘城市分布 (or 招聘城市分布 when deep_on=False)
         top_cities = list(m.get("top10_cities") or [])
-        if top_cities and peers:
-            _d_sub_head(doc, f"2.2 核心招聘城市布局对照矩阵（TOP {len(top_cities)} 热门城市样本岗数）")
+        if deep_on:
+            _d_sec_head(doc, _next_ch("研发岗位、专利与招聘城市分布"), "并列展示研发技术岗位占比、公开专利存量和主要招聘城市")
+            _d_sub_head(doc, f"{ch_idx}.1 研发招聘密度与公开专利存量对照")
+            _d_table(
+                doc,
+                ["主体", "研发岗占比", "专利总量", "发明授权", "发明授权占比(推算)", "发明申请", "实用新型", "招聘高频岗位词"],
+                [
+                    [
+                        p.get("short_name", "-"),
+                        f"{p.get('rd_share_pct', 0)}%",
+                        f"{int(p.get('patent_total') or 0):,} 件",
+                        f"{int(p.get('invention_grant_count') or 0):,} 件",
+                        f"约 {float(p.get('invention_grant_ratio_pct') or 0):.2f}%",
+                        f"{int(p.get('invention_app_count') or 0):,} 件",
+                        f"{int(p.get('utility_model_count') or 0):,} 件",
+                        "、".join(p.get("position_keywords") or []) or "-",
+                    ]
+                    for p in peers
+                ],
+                [1.8, 1.5, 1.8, 1.8, 2.1, 1.8, 1.7, 4.5],
+            )
+            if top_cities and peers:
+                _d_sub_head(doc, f"{ch_idx}.2 核心招聘城市布局对照矩阵（TOP {len(top_cities)} 热门城市样本岗数）")
+                city_headers = ["核心招聘城市"] + [str(p.get("short_name") or "-") for p in peers] + ["合计样本岗数"]
+                city_rows: List[List[Any]] = []
+                for cname in top_cities:
+                    counts = [int((p.get("city_counts") or {}).get(cname) or 0) for p in peers]
+                    city_rows.append([cname] + [f"{c} 岗" if c > 0 else "0" for c in counts] + [f"{sum(counts)} 岗"])
+                n_p = len(peers)
+                p_w = round(10.8 / max(1, n_p), 2)
+                city_widths = [3.6] + [p_w] * n_p + [round(17.0 - 3.6 - p_w * n_p, 2)]
+                _d_table(doc, city_headers, city_rows, city_widths)
+        elif top_cities and peers:
+            _d_sec_head(doc, _next_ch("核心招聘城市布局对照矩阵"), f"展示 TOP {len(top_cities)} 热门城市跨企招聘样本分布")
             city_headers = ["核心招聘城市"] + [str(p.get("short_name") or "-") for p in peers] + ["合计样本岗数"]
-            city_rows: List[List[Any]] = []
+            city_rows = []
             for cname in top_cities:
                 counts = [int((p.get("city_counts") or {}).get(cname) or 0) for p in peers]
                 city_rows.append([cname] + [f"{c} 岗" if c > 0 else "0" for c in counts] + [f"{sum(counts)} 岗"])
@@ -1451,39 +1599,40 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
             city_widths = [3.6] + [p_w] * n_p + [round(17.0 - 3.6 - p_w * n_p, 2)]
             _d_table(doc, city_headers, city_rows, city_widths)
 
-        # Ch3: 司法记录与用工合规对照
-        _d_sec_head(doc, "三、司法记录与用工合规对照", "严格分离当前存续/近12个月新增涉诉与12个月前历史陈案，避免陈旧记录误判当前状态")
-        _d_sub_head(doc, "3.1 多企司法与履约风险按时间归类总表")
-        _d_table(
-            doc,
-            ["主体", "当前失信与限高", "近12月新增被执行", "12月前历史被执行", "裁判文书(近12月/历史)", "开庭公告(近12月/历史)", "时效分层结论"],
-            [
+        # Ch3: 司法记录与用工合规对照 (only when deep_on)
+        if deep_on:
+            _d_sec_head(doc, _next_ch("司法记录与用工合规对照"), "严格分离当前存续/近12个月新增涉诉与12个月前历史陈案，避免陈旧记录误判当前状态")
+            _d_sub_head(doc, f"{ch_idx}.1 多企司法与履约风险按时间归类总表")
+            _d_table(
+                doc,
+                ["主体", "当前失信与限高", "近12月新增被执行", "12月前历史被执行", "裁判文书(近12月/历史)", "开庭公告(近12月/历史)", "时效分层结论"],
                 [
-                    p.get("short_name", "-"),
-                    f"失信 {int(p.get('dishonest_count') or 0)} / 限高 {int(p.get('limit_high_count') or 0)}",
-                    f"{int(p.get('enforcement_current_12m') or 0)} 条",
-                    f"{int(p.get('enforcement_historical') or 0)} 条（累计 {int(p.get('enforcement_total') or 0)}｜最新 {p.get('enforcement_latest_historical') or '-'}）",
-                    f"{int(p.get('judgment_current_12m') or 0)} / {int(p.get('judgment_historical') or 0)} 份（累计 {int(p.get('judgment_total') or 0):,}）",
-                    f"{int(p.get('hearing_current_12m') or 0)} / {int(p.get('hearing_historical') or 0)} 条（累计 {int(p.get('hearing_total') or 0):,}）",
-                    p.get("risk_verdict", "-"),
-                ]
-                for p in peers
-            ],
-            [1.6, 2.1, 1.8, 3.0, 2.7, 2.7, 3.1],
-        )
-        dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
-        d_rows = [["当前/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
-            ["12月前历史", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
-        ]
-        if d_rows:
-            _d_sub_head(doc, "3.2 司法与履约风险时效明细追踪")
-            _d_table(doc, ["时效分层", "主体与类别", "客观描述"], d_rows, [2.6, 3.8, 10.6])
+                    [
+                        p.get("short_name", "-"),
+                        f"失信 {int(p.get('dishonest_count') or 0)} / 限高 {int(p.get('limit_high_count') or 0)}",
+                        f"{int(p.get('enforcement_current_12m') or 0)} 条",
+                        f"{int(p.get('enforcement_historical') or 0)} 条（累计 {int(p.get('enforcement_total') or 0)}｜最新 {p.get('enforcement_latest_historical') or '-'}）",
+                        f"{int(p.get('judgment_current_12m') or 0)} / {int(p.get('judgment_historical') or 0)} 份（累计 {int(p.get('judgment_total') or 0):,}）",
+                        f"{int(p.get('hearing_current_12m') or 0)} / {int(p.get('hearing_historical') or 0)} 条（累计 {int(p.get('hearing_total') or 0):,}）",
+                        p.get("risk_verdict", "-"),
+                    ]
+                    for p in peers
+                ],
+                [1.6, 2.1, 1.8, 3.0, 2.7, 2.7, 3.1],
+            )
+            dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
+            d_rows = [["当前/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
+                ["12月前历史", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
+            ]
+            if d_rows:
+                _d_sub_head(doc, f"{ch_idx}.2 司法与履约风险时效明细追踪")
+                _d_table(doc, ["时效分层", "主体与类别", "客观描述"], d_rows, [2.6, 3.8, 10.6])
 
         # Ch4: 多企代表性在招核心岗位薪酬横向明细
         if ledger:
             show_n = min(40, len(ledger))
             scope_lbl = f"前 {show_n} / 共 {len(ledger)} 岗" if len(ledger) > show_n else f"全量 {len(ledger)} 岗"
-            _d_sec_head(doc, f"四、多企代表性在招核心岗位薪酬横向明细（{scope_lbl}）", "按薪酬竞争力与发布时效展示跨企代表性在招岗位明细，完整岗位检索请以配套看板为准")
+            _d_sec_head(doc, _next_ch(f"多企代表性在招核心岗位薪酬横向明细（{scope_lbl}）"), "按薪酬竞争力与发布时效展示跨企代表性在招岗位明细，完整岗位检索请以配套看板为准")
             led_rows = []
             for r in ledger[:show_n]:
                 mid_s = f"{int(round(r['monthly_mid'])):,} 元" if isinstance(r.get("monthly_mid"), (int, float)) else "-"
@@ -1510,42 +1659,57 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         _d_table(doc, ["口径项", "详细说明"], [["数据范围", cf.get("data_scope")], ["参考依据", cf.get("reference_basis")], ["需要注意的点", cf.get("attention_text")]], [3.2, 13.8])
 
         _d_sec_head(doc, "附录二：指标口径与专业术语注释")
-        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in _SCENARIO_GLOSSARY["compare"]], [4.2, 12.8])
+        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in _get_scenario_glossary("compare", payload)], [4.2, 12.8])
 
     elif mode == "pulse":
         m = core.get("operating_pulse") or {}
         ps = m.get("peer_summary") or {}
         ent = str(m.get("enterprise") or "目标企业")
         cf = m.get("caliber_formal") or {}
-        _d_cover_banner(doc, subject_name=ent, report_title=meta["docx_prefix"], subtitle=f"招聘热度评级：{m.get('hiring_temperature', '-')} ｜ 四维先行指标交叉核验", gen_date=gen_date, is_dry=is_dry)
+        cov_sub = f"招聘热度评级：{m.get('hiring_temperature', '-')} ｜ {'四维先行指标交叉核验' if (ss_on and deep_on) else '招聘先行指标监测'}"
+        _d_cover_banner(doc, subject_name=ent, report_title=meta["docx_prefix"], subtitle=cov_sub, gen_date=gen_date, is_dry=is_dry)
 
-        # Ch1: 招聘、参保、专利与司法记录
-        _d_sec_head(doc, "一、招聘、参保、专利与司法记录", "在招岗位、历年参保人数、专利记录和司法记录")
+        # Ch1: 招聘、参保、专利与司法记录 (dynamic title/rows)
+        pulse_dims = ["招聘"]
+        pulse_sub_bits = ["在招岗位"]
+        if ss_on:
+            pulse_dims.append("参保")
+            pulse_sub_bits.append("历年参保人数")
+        if deep_on:
+            pulse_dims.extend(["专利", "司法记录"])
+            pulse_sub_bits.extend(["专利记录", "司法记录"])
+        ch1_title = "、".join(pulse_dims[:-1]) + "与" + pulse_dims[-1] if len(pulse_dims) >= 2 else "招聘扩张与薪酬分位态势"
+        ch1_sub = "、".join(pulse_sub_bits) if len(pulse_sub_bits) >= 2 else "在招岗位、薪酬分位与核心城市布局"
+        _d_sec_head(doc, _next_ch(ch1_title), ch1_sub)
         _d_sub_head(doc, "1.1 经营脉搏核心量化指标汇总")
         edu_txt = "、".join(f"{x.get('label')}({x.get('count')}岗)" for x in (m.get("education_top") or [])[:4]) or "-"
         sen_txt = "、".join(f"{x.get('label')}({x.get('count')}岗)" for x in (m.get("seniority_top") or [])[:4]) or "-"
-        _d_table(
-            doc,
-            ["核心监测维度", "当前观测结果", "口径与交叉印证说明"],
-            [
-                ["招聘热度评级 / 在招规模", f"{int(ps.get('current_count') or 0):,} 人（{m.get('hiring_temperature', '-')}）", f"近3月发布 {int(ps.get('last3m_jobs') or 0):,} 岗｜刷新周期 {ps.get('update_cycle_display', '-')}"],
-                ["样本中位月薪 / 高薪分位", f"{ps.get('p50_display', '-')}", _fmt_kv([("P75", ps.get("p75_display")), ("P90", ps.get("p90_display")), ("全量均薪", ps.get("platform_avg_salary_display"))], sep="｜")],
-                ["母公司最新年报社保 / 规模", f"{ps.get('social_security_display', '-')}", _fmt_kv([("企业规模", ps.get("enterprise_scale")), ("欠缴披露", ps.get("social_security_arrears_display"))], sep="｜")],
+        pulse_kpi_rows = [
+            ["招聘热度评级 / 在招规模", f"{int(ps.get('current_count') or 0):,} 人（{m.get('hiring_temperature', '-')}）", f"近3月发布 {int(ps.get('last3m_jobs') or 0):,} 岗｜刷新周期 {ps.get('update_cycle_display', '-')}"],
+            ["样本中位月薪 / 高薪分位", f"{ps.get('p50_display', '-')}", _fmt_kv([("P75", ps.get("p75_display")), ("P90", ps.get("p90_display")), ("全量均薪", ps.get("platform_avg_salary_display"))], sep="｜")],
+        ]
+        if ss_on:
+            pulse_kpi_rows.append(["母公司最新年报社保 / 规模", f"{ps.get('social_security_display', '-')}", _fmt_kv([("企业规模", ps.get("enterprise_scale")), ("欠缴披露", ps.get("social_security_arrears_display"))], sep="｜")])
+        if deep_on:
+            pulse_kpi_rows.extend([
                 ["专利存量 / 研发招聘密度", f"{int(ps.get('patent_total') or 0):,} 件（发明授权 {int(ps.get('invention_grant_count') or 0):,} 件）", f"样本研发技术岗占比 {ps.get('rd_share_pct', 0)}%｜交叉印证持续研发投入"],
                 ["近期及历史司法记录概览", f"近12月新增被执行 {int(ps.get('enforcement_current_12m') or 0)} 条 / 失信限高 {int(ps.get('dishonest_count') or 0)}/{int(ps.get('limit_high_count') or 0)}", f"历史被执行 {int(ps.get('enforcement_historical') or 0)} 条（最新 {ps.get('enforcement_latest_historical') or '-'}）｜{ps.get('risk_verdict', '-')}"],
-                ["招聘门槛与出海线索", f"涉外/出海岗位线索 {int(m.get('overseas_count') or 0)} 条", _fmt_kv([("主力学历", edu_txt), ("主力年限", sen_txt)], sep="｜")],
-            ],
-            [4.0, 4.8, 8.2],
-        )
+            ])
+        pulse_kpi_rows.append(["招聘门槛与出海线索", f"涉外/出海岗位线索 {int(m.get('overseas_count') or 0)} 条", _fmt_kv([("主力学历", edu_txt), ("主力年限", sen_txt)], sep="｜")])
+        _d_table(doc, ["核心监测维度", "当前观测结果", "口径与交叉印证说明"], pulse_kpi_rows, [4.0, 4.8, 8.2])
         for idx, (cid, ctitle, _svg) in enumerate(svgs, start=1):
             if png_map.get(cid):
                 _d_add_figure(doc, f"图 {idx}：{ctitle}", png_map[cid])
 
         # Ch2: 多年度社保参保人数、岗位族薪酬结构与全国核心基地城市招聘布局
-        _d_sec_head(doc, "二、多年度社保参保人数、岗位族薪酬结构与核心基地城市布局", "透明呈现母公司单主体年报社保演变，并下钻五大岗位族与全国核心基地城市梯度")
-        ss_rows = list(m.get("social_security_rows") or [])
-        if ss_rows:
-            _d_sub_head(doc, "2.1 多年度工商年报社保参保明细（母公司单主体口径）")
+        ch2_t = "多年度社保参保人数、岗位族薪酬结构与核心基地城市布局" if ss_on else "岗位族薪酬结构与核心基地城市布局"
+        ch2_s = "透明呈现母公司单主体年报社保演变，并下钻五大岗位族与全国核心基地城市梯度" if ss_on else "下钻五大岗位族薪酬中位数与全国核心基地城市梯度"
+        _d_sec_head(doc, _next_ch(ch2_t), ch2_s)
+        sub_n = 0
+        ss_rows = list(m.get("social_security_rows") or []) if ss_on else []
+        if ss_on and ss_rows:
+            sub_n += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_n} 多年度工商年报社保参保明细（母公司单主体口径）")
             _d_table(
                 doc,
                 ["年度", "养老(人)", "医疗(人)", "失业(人)", "工伤(人)", "生育(人)", "缴费基数 / 欠缴披露", "口径说明"],
@@ -1566,7 +1730,8 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
             )
         fam_rows = list(m.get("family_table") or [])
         if fam_rows:
-            _d_sub_head(doc, "2.2 五大岗位族招聘结构与薪酬中位数拆解")
+            sub_n += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_n} 五大岗位族招聘结构与薪酬中位数拆解")
             _d_table(
                 doc,
                 ["岗位族", "样本岗数", "占比", "中位月薪(P50)", "P75高薪线", "代表岗位"],
@@ -1575,7 +1740,8 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
             )
         city_rows = list(m.get("city_table") or [])
         if city_rows:
-            _d_sub_head(doc, f"2.3 全国核心基地城市招聘布局排行表（全 {len(city_rows)} 城）")
+            sub_n += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_n} 全国核心基地城市招聘布局排行表（全 {len(city_rows)} 城）")
             _d_table(
                 doc,
                 ["城市", "能级", "样本岗数", "占比", "中位月薪", "较全司中位溢价", "主力岗位族"],
@@ -1594,24 +1760,25 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
                 [2.4, 2.2, 1.8, 1.5, 2.8, 2.6, 3.7],
             )
 
-        # Ch3: 司法记录与用工合规研判
-        dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
-        _d_sec_head(doc, "三、司法记录与用工合规研判", f"切分点：{dual.get('cutoff_date', '-')} ｜ 严格区分当前存续/近12月新增动态与12月前历史记录")
-        d_rows = [["当前存续/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
-            ["历史已结/12月前", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
-        ]
-        if d_rows:
-            _d_table(doc, ["时效分层", "风险类别", "客观描述与最新日期"], d_rows, [2.8, 3.6, 10.6])
-        else:
-            p_empty = doc.add_paragraph()
-            _d_run(p_empty.add_run("公开司法与用工合规维度暂未检出当前存续或历史异常记录。"), size=8.8, color=_D_MUTED)
+        # Ch3: 司法记录与用工合规研判 (only when deep_on)
+        if deep_on:
+            dual = payload.get("risk_dual_track") or m.get("risk_dual_track") or {}
+            _d_sec_head(doc, _next_ch("司法记录与用工合规研判"), f"切分点：{dual.get('cutoff_date', '-')} ｜ 严格区分当前存续/近12月新增动态与12月前历史记录")
+            d_rows = [["当前存续/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
+                ["历史已结/12月前", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
+            ]
+            if d_rows:
+                _d_table(doc, ["时效分层", "风险类别", "客观描述与最新日期"], d_rows, [2.8, 3.6, 10.6])
+            else:
+                p_empty = doc.add_paragraph()
+                _d_run(p_empty.add_run("公开司法与用工合规维度暂未检出当前存续或历史异常记录。"), size=8.8, color=_D_MUTED)
 
         # Ch4: 在招代表岗位清洗样本明细
         positions = list(m.get("positions") or [])
         if positions:
             show_n = min(40, len(positions))
             scope_lbl = f"前 {show_n} / 共 {len(positions)} 岗" if len(positions) > show_n else f"全量 {len(positions)} 岗"
-            _d_sec_head(doc, f"四、在招代表岗位清洗样本明细（{scope_lbl}）", "展示高关注度代表性在招岗位明细与薪酬中枢，全量岗位筛选与检索请以配套看板为准")
+            _d_sec_head(doc, _next_ch(f"在招代表岗位清洗样本明细（{scope_lbl}）"), "展示高关注度代表性在招岗位明细与薪酬中枢，全量岗位筛选与检索请以配套看板为准")
             pos_rows = []
             for idx, r in enumerate(positions[:show_n], start=1):
                 mid_s = f"{int(round(r['monthly_mid'])):,} 元" if isinstance(r.get("monthly_mid"), (int, float)) else "-"
@@ -1638,7 +1805,7 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         _d_table(doc, ["口径项", "详细说明"], [["数据范围", cf.get("data_scope")], ["参考依据", cf.get("reference_basis")], ["需要注意的点", cf.get("attention_text")]], [3.2, 13.8])
 
         _d_sec_head(doc, "附录二：指标口径与专业术语注释")
-        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in _SCENARIO_GLOSSARY["pulse"]], [4.2, 12.8])
+        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in _get_scenario_glossary("pulse", payload)], [4.2, 12.8])
 
     else:  # standard enterprise mode
         subj = payload.get("subject") or {}
@@ -1647,10 +1814,11 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         cal = _extract_caliber(payload)
         model = core.get("labor_cost_model") or {}
         forensics = core.get("recruitment_forensics") or {}
-        _d_cover_banner(doc, subject_name=ent, report_title=meta["docx_prefix"], subtitle=__import__("docx_report_kit")._fit_complete_clauses(str(payload.get("summary") or "用工成本结构、城市薪酬梯度与司法按时间归类分析"), max_chars=220, end_period=True), gen_date=gen_date, is_dry=is_dry)
+        ent_sub_fallback = "用工成本结构、城市薪酬梯度与司法按时间归类分析" if deep_on else "用工成本结构、岗位族配置与城市薪酬梯度分析"
+        _d_cover_banner(doc, subject_name=ent, report_title=meta["docx_prefix"], subtitle=__import__("docx_report_kit")._fit_complete_clauses(str(payload.get("summary") or ent_sub_fallback), max_chars=220, end_period=True), gen_date=gen_date, is_dry=is_dry)
 
         # Ch1: 核心量化指标、岗位族成本模型与四维可视化图谱
-        _d_sec_head(doc, "一、核心量化指标、岗位族成本模型与四维可视化图谱", "汇集核心量化指标、五大岗位族薪酬与月度预算模型及四维可视化分析图谱")
+        _d_sec_head(doc, _next_ch("核心量化指标、岗位族成本模型与四维可视化图谱"), "汇集核心量化指标、五大岗位族薪酬与月度预算模型及四维可视化分析图谱")
         kpi_metrics = [x for x in (payload.get("metrics") or []) if isinstance(x, Mapping)]
         if kpi_metrics:
             _d_sub_head(doc, "1.1 核心用工与薪酬量化指标总览")
@@ -1673,11 +1841,15 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
             if png_map.get(cid):
                 _d_add_figure(doc, f"图 {idx}：{ctitle}", png_map[cid])
 
-        # Ch2: 多维交叉核对信号总表与城市薪酬溢价梯度
-        _d_sec_head(doc, "二、多维交叉核对信号总表与城市薪酬溢价梯度", "交叉核对专利存量、劳资司法与商业用工姿态信号，并拆解核心招聘城市薪酬溢价梯度")
-        l4_checks = list(forensics.get("l4_cross_checks") or [])
-        if l4_checks:
-            _d_sub_head(doc, "2.1 多维交叉核对信号总表")
+        # Ch2: 多维交叉核对信号总表与城市薪酬溢价梯度 (or 城市薪酬溢价梯度与商业态势信号 when deep_on=False)
+        ch2_ent_t = "多维交叉核对信号总表与城市薪酬溢价梯度" if deep_on else "核心招聘城市薪酬溢价梯度与用工结构信号"
+        ch2_ent_s = "交叉核对专利存量、劳资司法与商业用工姿态信号，并拆解核心招聘城市薪酬溢价梯度" if deep_on else "拆解核心招聘城市薪酬溢价梯度与商业用工结构信号"
+        _d_sec_head(doc, _next_ch(ch2_ent_t), ch2_ent_s)
+        sub_e = 0
+        l4_checks = list(forensics.get("l4_cross_checks") or []) if deep_on else []
+        if deep_on and l4_checks:
+            sub_e += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_e} 多维交叉核对信号总表")
             _d_table(
                 doc,
                 ["多维交叉核对维度", "关注级", "客观信号", "核验提示"],
@@ -1687,7 +1859,8 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         city_bench = list(forensics.get("city_salary_benchmark") or [])
         city_matrix = list(model.get("city_matrix") or [])
         if city_matrix or city_bench:
-            _d_sub_head(doc, "2.2 核心招聘城市均值/中位薪酬溢价梯度（TOP 12）")
+            sub_e += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_e} 核心招聘城市均值/中位薪酬溢价梯度（TOP 12）")
             bench_map = {str(b.get("city") or ""): b for b in city_bench if b.get("city")}
             c_rows: List[List[Any]] = []
             if city_matrix:
@@ -1725,7 +1898,8 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
             )
         posture_sigs = list(model.get("commercial_posture_signals") or [])
         if posture_sigs:
-            _d_sub_head(doc, "2.3 商业态势与用工结构观测信号")
+            sub_e += 1
+            _d_sub_head(doc, f"{ch_idx}.{sub_e} 商业态势与用工结构观测信号")
             _d_table(
                 doc,
                 ["态势信号", "客观证据", "业务解读"],
@@ -1733,24 +1907,25 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
                 [3.4, 6.8, 6.8],
             )
 
-        # Ch3: 司法与用工合规风险时效分层
-        dual = payload.get("risk_dual_track") or {}
-        d_rows = [["当前存续/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
-            ["历史已结/12月前", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
-        ]
-        _d_sec_head(doc, "三、司法与用工合规风险时效分层（当前存续/近12月 vs 历史已结）", f"切分点：{dual.get('cutoff_date', '-')} ｜ {dual.get('verdict', '-')}")
-        if d_rows:
-            _d_table(doc, ["时效分层", "风险类别", "客观描述与最新日期"], d_rows, [2.8, 3.6, 10.6])
-        else:
-            p_empty = doc.add_paragraph()
-            _d_run(p_empty.add_run("公开司法与用工合规维度暂未检出当前存续或历史异常记录。"), size=8.8, color=_D_MUTED)
+        # Ch3: 司法与用工合规风险时效分层 (only when deep_on)
+        if deep_on:
+            dual = payload.get("risk_dual_track") or {}
+            d_rows = [["当前存续/近12月", it.get("category"), it.get("label")] for it in (dual.get("current_items") or [])] + [
+                ["历史已结/12月前", it.get("category"), it.get("label")] for it in (dual.get("historical_items") or [])
+            ]
+            _d_sec_head(doc, _next_ch("司法与用工合规风险时效分层（当前存续/近12月 vs 历史已结）"), f"切分点：{dual.get('cutoff_date', '-')} ｜ {dual.get('verdict', '-')}")
+            if d_rows:
+                _d_table(doc, ["时效分层", "风险类别", "客观描述与最新日期"], d_rows, [2.8, 3.6, 10.6])
+            else:
+                p_empty = doc.add_paragraph()
+                _d_run(p_empty.add_run("公开司法与用工合规维度暂未检出当前存续或历史异常记录。"), size=8.8, color=_D_MUTED)
 
         # Ch4: 在招代表核心岗位与薪酬明细台账
         positions = list(model.get("normalized_positions") or [])
         if positions:
             show_n = min(40, len(positions))
             scope_lbl = f"前 {show_n} / 共 {len(positions)} 岗" if len(positions) > show_n else f"全量 {len(positions)} 岗"
-            _d_sec_head(doc, f"四、在招代表核心岗位与薪酬明细台账（{scope_lbl}）", "展示代表性在招岗位明细与月薪中枢，完整岗位下钻与筛选请以配套看板为准")
+            _d_sec_head(doc, _next_ch(f"在招代表核心岗位与薪酬明细台账（{scope_lbl}）"), "展示代表性在招岗位明细与月薪中枢，完整岗位下钻与筛选请以配套看板为准")
             pos_rows = []
             for idx, r in enumerate(positions[:show_n], start=1):
                 mid_s = f"{int(round(r['monthly_mid'])):,} 元" if isinstance(r.get("monthly_mid"), (int, float)) else "-"
@@ -1774,7 +1949,7 @@ def build_recruitment_docx(payload: Mapping[str, Any], output_path: pathlib.Path
         _d_sec_head(doc, "附录一：口径与边界")
         _d_table(doc, ["口径项", "详细说明"], [["数据范围", cal.get("data_scope")], ["参考依据", cal.get("reference_basis")], ["需要注意的点", cal.get("attention_text")]], [3.2, 13.8])
         _d_sec_head(doc, "附录二：指标口径与专业术语注释")
-        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in DOMAIN_GLOSSARY], [4.2, 12.8])
+        _d_table(doc, ["专业术语 / 指标", "口径定义与解读提示"], [[t, d] for t, d in get_domain_glossary(payload)], [4.2, 12.8])
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(output_path))
@@ -1834,7 +2009,7 @@ def render_scenario_brief_markdown(payload: Mapping[str, Any]) -> str:
         for fa in (hyg.get("findings_and_actions") or []):
             lines.append(f"- **{fa.get('问题类型', '-')}**：{fa.get('发现情况', '-')} → 处理方式：{fa.get('处理方式', '-')}")
         lines.extend(["", "## 六、指标口径与专业术语注释", ""])
-        for t, d in _SCENARIO_GLOSSARY["compare"]:
+        for t, d in _get_scenario_glossary("compare", payload):
             lines.append(f"- **{t}**：{d}")
         lines.extend(["", "---", f"注：完整交互式对比看板、离线图表与可编辑台账请查看同目录 `.html`、`.pdf`、`.xlsx` 与 `.docx` 文件（生成时间：{gen_date}）。"])
         return "\n".join(lines).rstrip() + "\n"
@@ -1879,7 +2054,7 @@ def render_scenario_brief_markdown(payload: Mapping[str, Any]) -> str:
     for fa in (hyg.get("findings_and_actions") or []):
         lines.append(f"- **{fa.get('问题类型', '-')}**：{fa.get('发现情况', '-')} → 处理方式：{fa.get('处理方式', '-')}")
     lines.extend(["", "## 六、指标口径与专业术语注释", ""])
-    for t, d in _SCENARIO_GLOSSARY["pulse"]:
+    for t, d in _get_scenario_glossary("pulse", payload):
         lines.append(f"- **{t}**：{d}")
     lines.extend(["", "---", f"注：完整交互式经营脉搏看板、离线图表与可编辑台账请查看同目录 `.html`、`.pdf`、`.xlsx` 与 `.docx` 文件（生成时间：{gen_date}）。"])
     return "\n".join(lines).rstrip() + "\n"
